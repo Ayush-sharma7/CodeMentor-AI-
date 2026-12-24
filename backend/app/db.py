@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List
 
+from .auth import hash_password, verify_password
 from .config import SQLITE_DB_PATH
 from .dsa_data import DSA_PROBLEMS, DSA_TOPICS
 
@@ -39,7 +40,10 @@ class LocalDatabase:
                     id TEXT PRIMARY KEY,
                     email TEXT UNIQUE NOT NULL,
                     full_name TEXT NOT NULL,
+                    password_hash TEXT DEFAULT '',
                     skill_level TEXT NOT NULL DEFAULT 'Beginner',
+                    goal TEXT DEFAULT 'Master DSA & ace coding interviews',
+                    bio TEXT DEFAULT '',
                     current_streak INTEGER NOT NULL DEFAULT 0,
                     best_streak INTEGER NOT NULL DEFAULT 0,
                     last_active_date TEXT,
@@ -118,6 +122,23 @@ class LocalDatabase:
                 );
                 """
             )
+            # Safe migration for existing SQLite databases created before auth fields
+            existing_cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+            for col_name, col_def in (
+                ("password_hash", "TEXT DEFAULT ''"),
+                ("goal", "TEXT DEFAULT 'Master DSA & ace coding interviews'"),
+                ("bio", "TEXT DEFAULT ''"),
+            ):
+                if col_name not in existing_cols:
+                    conn.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}")
+
+            # Ensure demo user has a valid demo password hash (demo1234)
+            demo_row = conn.execute("SELECT id, password_hash FROM users WHERE id = 'demo-student'").fetchone()
+            if demo_row and not demo_row["password_hash"]:
+                conn.execute(
+                    "UPDATE users SET password_hash = ? WHERE id = 'demo-student'",
+                    (hash_password("demo1234"),),
+                )
 
     def _seed_if_empty(self) -> None:
         with self._connect() as conn:
@@ -158,10 +179,22 @@ class LocalDatabase:
             now = datetime.now(timezone.utc)
             conn.execute(
                 """
-                INSERT INTO users (id, email, full_name, skill_level, current_streak, best_streak, last_active_date, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO users (id, email, full_name, password_hash, skill_level, goal, bio, current_streak, best_streak, last_active_date, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (user_id, "student@codementor.ai", "Aarav Sharma", "Intermediate", 6, 11, now.date().isoformat(), now.isoformat()),
+                (
+                    user_id,
+                    "student@codementor.ai",
+                    "Aarav Sharma",
+                    hash_password("demo1234"),
+                    "Intermediate",
+                    "Master DSA & ace coding interviews",
+                    "CS undergrad exploring algorithms, AI & full-stack dev.",
+                    6,
+                    11,
+                    now.date().isoformat(),
+                    now.isoformat(),
+                ),
             )
 
             starter_progress = {
@@ -236,19 +269,111 @@ class LocalDatabase:
                     (str(uuid.uuid4()), user_id, topic, diff, score, total, acc, "[]", (now - timedelta(days=days_ago)).isoformat()),
                 )
 
+    def _sanitize_user(self, row: sqlite3.Row | Dict[str, Any]) -> Dict[str, Any]:
+        d = dict(row)
+        d.pop("password_hash", None)
+        return d
+
     def get_user(self, user_id: str = "demo-student") -> Dict[str, Any]:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
             if row:
-                return dict(row)
+                return self._sanitize_user(row)
             return {
                 "id": user_id,
-                "email": "student@codementor.ai",
-                "full_name": "Student",
+                "email": "guest@codementor.ai",
+                "full_name": "Guest Coder",
                 "skill_level": "Beginner",
-                "current_streak": 1,
-                "best_streak": 1,
+                "goal": "Explore CodeMentor AI",
+                "bio": "",
+                "current_streak": 0,
+                "best_streak": 0,
             }
+
+    def create_user(
+        self,
+        email: str,
+        full_name: str,
+        password: str,
+        skill_level: str = "Beginner",
+    ) -> Dict[str, Any]:
+        norm_email = email.strip().lower()
+        clean_name = full_name.strip() or "Student"
+        lvl = skill_level if skill_level in ("Beginner", "Intermediate", "Advanced") else "Beginner"
+        user_id = str(uuid.uuid4())
+        now = datetime.now(timezone.utc)
+        with self._connect() as conn:
+            existing = conn.execute("SELECT id FROM users WHERE email = ?", (norm_email,)).fetchone()
+            if existing:
+                raise ValueError("An account with this email already exists.")
+            conn.execute(
+                """
+                INSERT INTO users (id, email, full_name, password_hash, skill_level, goal, bio, current_streak, best_streak, last_active_date, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    user_id,
+                    norm_email,
+                    clean_name,
+                    hash_password(password),
+                    lvl,
+                    "Master DSA & ace coding interviews",
+                    "",
+                    1,
+                    1,
+                    now.date().isoformat(),
+                    now.isoformat(),
+                ),
+            )
+            # Initialize all 10 DSA topics at 0% for the new learner
+            for topic in DSA_TOPICS:
+                conn.execute(
+                    """
+                    INSERT INTO learning_progress
+                    (id, user_id, topic, problems_attempted, problems_solved, quiz_accuracy, mastery_score, last_practiced_at)
+                    VALUES (?, ?, ?, 0, 0, 0.0, 0.0, ?)
+                    """,
+                    (str(uuid.uuid4()), user_id, topic["name"], now.isoformat()),
+                )
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            return self._sanitize_user(row)
+
+    def authenticate_user(self, email: str, password: str) -> Dict[str, Any] | None:
+        norm_email = email.strip().lower()
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE email = ?", (norm_email,)).fetchone()
+            if not row:
+                return None
+            if not verify_password(password, row["password_hash"] or ""):
+                return None
+            return self._sanitize_user(row)
+
+    def update_user_profile(
+        self,
+        user_id: str,
+        full_name: str | None = None,
+        skill_level: str | None = None,
+        goal: str | None = None,
+        bio: str | None = None,
+    ) -> Dict[str, Any]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            if not row:
+                raise ValueError("User not found.")
+            new_name = (full_name.strip() if full_name is not None else row["full_name"]) or row["full_name"]
+            new_level = (
+                skill_level
+                if (skill_level in ("Beginner", "Intermediate", "Advanced"))
+                else row["skill_level"]
+            )
+            new_goal = goal.strip()[:160] if goal is not None else (row["goal"] or "")
+            new_bio = bio.strip()[:300] if bio is not None else (row["bio"] or "")
+            conn.execute(
+                "UPDATE users SET full_name = ?, skill_level = ?, goal = ?, bio = ? WHERE id = ?",
+                (new_name, new_level, new_goal, new_bio, user_id),
+            )
+            updated = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            return self._sanitize_user(updated)
 
     def list_problems(self, topic: str | None = None, difficulty: str | None = None) -> List[Dict[str, Any]]:
         query = "SELECT * FROM problems WHERE 1=1"

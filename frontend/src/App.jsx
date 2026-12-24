@@ -12,13 +12,16 @@ import {
   Menu,
   X,
 } from 'lucide-react'
-import { api } from './api.js'
+import { api, authStorage } from './api.js'
 import DashboardView from './components/DashboardView.jsx'
 import AssistantView from './components/AssistantView.jsx'
 import DsaLearningView from './components/DsaLearningView.jsx'
 import PlaygroundView from './components/PlaygroundView.jsx'
 import QuizView from './components/QuizView.jsx'
 import AnalyticsView from './components/AnalyticsView.jsx'
+import ProfileMenu from './components/ProfileMenu.jsx'
+import AuthModal from './components/AuthModal.jsx'
+import ProfileModal from './components/ProfileModal.jsx'
 
 const NAV_ITEMS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -35,6 +38,13 @@ export default function App() {
   const [dashboard, setDashboard] = useState(null)
   const [sidebarOpen, setSidebarOpen] = useState(false)
 
+  // Auth & Profile state
+  const [authUser, setAuthUser] = useState(null)
+  const [authModalOpen, setAuthModalOpen] = useState(false)
+  const [authModalMode, setAuthModalMode] = useState('signin')
+  const [profileModalOpen, setProfileModalOpen] = useState(false)
+  const [toast, setToast] = useState('')
+
   // Shared handoff states between tabs
   const [assistantCode, setAssistantCode] = useState('')
   const [assistantMode, setAssistantMode] = useState('debug')
@@ -42,6 +52,11 @@ export default function App() {
   const [playgroundCode, setPlaygroundCode] = useState('')
   const [playgroundProblemId, setPlaygroundProblemId] = useState('')
   const [dsaProblemId, setDsaProblemId] = useState('')
+
+  const showToast = (msg) => {
+    setToast(msg)
+    setTimeout(() => setToast(''), 3000)
+  }
 
   const refreshDashboard = useCallback(async () => {
     try {
@@ -54,8 +69,48 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    refreshDashboard()
+    const token = authStorage.getToken()
+    if (token) {
+      api.auth
+        .me()
+        .then((res) => setAuthUser(res.user))
+        .catch(() => {
+          authStorage.setToken('')
+          setAuthUser(null)
+        })
+        .finally(() => refreshDashboard())
+    } else {
+      refreshDashboard()
+    }
   }, [refreshDashboard])
+
+  const openAuth = (mode = 'signin') => {
+    setAuthModalMode(mode)
+    setAuthModalOpen(true)
+  }
+
+  const handleAuthSuccess = (user) => {
+    setAuthUser(user)
+    showToast(`Welcome, ${user.full_name}!`)
+    refreshDashboard()
+  }
+
+  const handleProfileUpdated = (user) => {
+    setAuthUser(user)
+    refreshDashboard()
+  }
+
+  const handleSignOut = async () => {
+    try {
+      await api.auth.signout()
+    } catch {
+      // ignore network error on signout
+    }
+    authStorage.setToken('')
+    setAuthUser(null)
+    showToast('Signed out successfully.')
+    refreshDashboard()
+  }
 
   const openProblemInDsa = (problemId) => {
     setDsaProblemId(problemId)
@@ -85,6 +140,13 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex bg-slate-950 text-slate-100">
+      {/* Toast Notification */}
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl bg-indigo-500 text-white text-xs font-semibold shadow-xl shadow-indigo-500/30 border border-indigo-400/50">
+          {toast}
+        </div>
+      )}
+
       {/* Mobile Sidebar Overlay */}
       {sidebarOpen && (
         <div
@@ -169,24 +231,24 @@ export default function App() {
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
         <header className="sticky top-0 z-20 h-16 px-4 lg:px-7 border-b border-slate-800/80 bg-slate-950/80 backdrop-blur-md flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <button
               className="lg:hidden p-2 rounded-lg bg-slate-900 border border-slate-800 text-slate-300"
               onClick={() => setSidebarOpen(true)}
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div>
-              <h2 className="text-lg font-bold text-white leading-none">{currentNav?.label}</h2>
-              <p className="text-[11px] text-slate-400 mt-0.5">
+            <div className="min-w-0">
+              <h2 className="text-lg font-bold text-white leading-none truncate">{currentNav?.label}</h2>
+              <p className="text-[11px] text-slate-400 mt-0.5 hidden sm:block truncate">
                 Learn to Code. Understand Logic. Master Problem Solving.
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-3 shrink-0">
             <span
-              className={`inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-full border ${
+              className={`hidden md:inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-full border ${
                 health?.status === 'ok'
                   ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
                   : 'bg-rose-500/10 text-rose-300 border-rose-500/30'
@@ -195,6 +257,15 @@ export default function App() {
               <span className={`w-1.5 h-1.5 rounded-full ${health?.status === 'ok' ? 'bg-emerald-400' : 'bg-rose-400'}`} />
               {health?.status === 'ok' ? 'API Connected' : 'API Offline'}
             </span>
+
+            <ProfileMenu
+              user={authUser || dashboard?.user}
+              isAuthenticated={!!authUser}
+              onNavigate={setTab}
+              onOpenAuth={openAuth}
+              onOpenProfile={() => setProfileModalOpen(true)}
+              onSignOut={handleSignOut}
+            />
           </div>
         </header>
 
@@ -244,6 +315,21 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {/* Modals */}
+      <AuthModal
+        open={authModalOpen}
+        initialMode={authModalMode}
+        onClose={() => setAuthModalOpen(false)}
+        onSuccess={handleAuthSuccess}
+      />
+      <ProfileModal
+        open={profileModalOpen}
+        user={authUser}
+        onClose={() => setProfileModalOpen(false)}
+        onUpdated={handleProfileUpdated}
+        onSignOut={handleSignOut}
+      />
     </div>
   )
 }

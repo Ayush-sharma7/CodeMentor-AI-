@@ -1,14 +1,46 @@
 const API_ROOT = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '')
 const API_BASE = `${API_ROOT}/api`
+const TOKEN_KEY = 'cm_auth_token'
+
+export const authStorage = {
+  getToken: () => {
+    try {
+      return localStorage.getItem(TOKEN_KEY) || ''
+    } catch {
+      return ''
+    }
+  },
+  setToken: (token) => {
+    try {
+      if (token) localStorage.setItem(TOKEN_KEY, token)
+      else localStorage.removeItem(TOKEN_KEY)
+    } catch {
+      // ignore storage errors
+    }
+  },
+}
 
 async function request(path, options = {}) {
+  const token = authStorage.getToken()
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(options.headers || {}),
+  }
   const res = await fetch(`${API_BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
     ...options,
+    headers,
   })
   if (!res.ok) {
-    const text = await res.text()
-    throw new Error(text || `Request failed (${res.status})`)
+    let msg = `Request failed (${res.status})`
+    try {
+      const data = await res.json()
+      if (data?.detail) msg = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail)
+    } catch {
+      const text = await res.text()
+      if (text) msg = text
+    }
+    throw new Error(msg)
   }
   return res.json()
 }
@@ -36,4 +68,14 @@ export const api = {
   knowledge: () => request('/knowledge'),
   addKnowledge: (filename, content) =>
     request('/knowledge', { method: 'POST', body: JSON.stringify({ filename, content }) }),
+  auth: {
+    signup: (payload) =>
+      request('/auth/signup', { method: 'POST', body: JSON.stringify(payload) }),
+    signin: (payload) =>
+      request('/auth/signin', { method: 'POST', body: JSON.stringify(payload) }),
+    me: () => request('/auth/me'),
+    updateProfile: (payload) =>
+      request('/auth/profile', { method: 'PATCH', body: JSON.stringify(payload) }),
+    signout: () => request('/auth/signout', { method: 'POST' }),
+  },
 }

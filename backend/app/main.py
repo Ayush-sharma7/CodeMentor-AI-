@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from .ai_engine import AIMentorEngine
 from .analyzer import analyze_code
+from .auth import create_token, verify_token
 from .config import (
     AI_PROVIDER,
     DB_PROVIDER,
@@ -72,6 +73,101 @@ class KnowledgeUploadRequest(BaseModel):
     content: str
 
 
+class SignUpRequest(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=80)
+    email: str = Field(..., min_length=5, max_length=120)
+    password: str = Field(..., min_length=6, max_length=128)
+    skill_level: str = "Beginner"
+
+
+class SignInRequest(BaseModel):
+    email: str
+    password: str
+
+
+class ProfileUpdateRequest(BaseModel):
+    full_name: Optional[str] = None
+    skill_level: Optional[str] = None
+    goal: Optional[str] = None
+    bio: Optional[str] = None
+
+
+def _get_optional_user_id(authorization: Optional[str]) -> str:
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization.split(" ", 1)[1].strip()
+        payload = verify_token(token)
+        if payload and payload.get("sub"):
+            return str(payload["sub"])
+    return "demo-student"
+
+
+def _require_user_id(authorization: Optional[str]) -> str:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Authentication required. Please sign in.")
+    token = authorization.split(" ", 1)[1].strip()
+    payload = verify_token(token)
+    if not payload or not payload.get("sub"):
+        raise HTTPException(status_code=401, detail="Invalid or expired session. Please sign in again.")
+    return str(payload["sub"])
+
+
+# ── Authentication & Profile ────────────────────────────────────────────────
+@app.post("/api/auth/signup")
+def signup(req: SignUpRequest) -> Dict[str, Any]:
+    if "@" not in req.email or "." not in req.email.split("@")[-1]:
+        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+    try:
+        user = db.create_user(
+            email=req.email,
+            full_name=req.full_name,
+            password=req.password,
+            skill_level=req.skill_level,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    token = create_token(user["id"], user["email"])
+    return {"token": token, "user": user}
+
+
+@app.post("/api/auth/signin")
+def signin(req: SignInRequest) -> Dict[str, Any]:
+    user = db.authenticate_user(req.email, req.password)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+    token = create_token(user["id"], user["email"])
+    return {"token": token, "user": user}
+
+
+@app.get("/api/auth/me")
+def get_me(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    user_id = _require_user_id(authorization)
+    return {"user": db.get_user(user_id)}
+
+
+@app.patch("/api/auth/profile")
+def update_profile(
+    req: ProfileUpdateRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    user_id = _require_user_id(authorization)
+    try:
+        user = db.update_user_profile(
+            user_id=user_id,
+            full_name=req.full_name,
+            skill_level=req.skill_level,
+            goal=req.goal,
+            bio=req.bio,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return {"user": user}
+
+
+@app.post("/api/auth/signout")
+def signout() -> Dict[str, Any]:
+    return {"status": "signed_out"}
+
+
 # ── Health & Meta ───────────────────────────────────────────────────────────
 @app.get("/api/health")
 def health() -> Dict[str, Any]:
@@ -93,18 +189,23 @@ def get_presets() -> Dict[str, Any]:
 
 # ── Dashboard & Analytics ───────────────────────────────────────────────────
 @app.get("/api/dashboard")
-def get_dashboard() -> Dict[str, Any]:
-    summary = db.get_dashboard_summary()
+def get_dashboard(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    user_id = _get_optional_user_id(authorization)
+    summary = db.get_dashboard_summary(user_id=user_id)
     rec = recommender.recommend_next(summary["progress"], summary["stats"]["coding_accuracy"])
     summary["recommendation"] = rec
-    summary["ai_history"] = db.get_ai_history(limit=8)
+    summary["ai_history"] = db.get_ai_history(limit=8, user_id=user_id)
     summary["rag_documents"] = rag.list_documents()
     return summary
 
 
 # ── AI Coding Assistant (Explain / Debug / Optimize / Generate / TestCases) ─
 @app.post("/api/assistant")
-def run_assistant(req: AssistantRequest) -> Dict[str, Any]:
+def run_assistant(
+    req: AssistantRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    user_id = _get_optional_user_id(authorization)
     result = ai_engine.run(
         mode=req.mode,
         code=req.code,
@@ -125,6 +226,7 @@ def run_assistant(req: AssistantRequest) -> Dict[str, Any]:
             for s in result.get("rag_sources", [])
         ],
         provider=result.get("provider", "demo"),
+        user_id=user_id,
     )
     return result
 
@@ -155,8 +257,9 @@ def search_knowledge(q: str = Query(..., min_length=1), top_k: int = 3) -> Dict[
 
 # ── DSA Learning + Semantic Search ──────────────────────────────────────────
 @app.get("/api/dsa/topics")
-def list_topics() -> Dict[str, Any]:
-    progress = {p["topic"]: p for p in db.get_progress()}
+def list_topics(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    user_id = _get_optional_user_id(authorization)
+    progress = {p["topic"]: p for p in db.get_progress(user_id=user_id)}
     problems = db.list_problems()
     out = []
     for t in DSA_TOPICS:
@@ -198,7 +301,11 @@ def semantic_search(q: str = Query(..., min_length=1), top_k: int = 4) -> Dict[s
 
 # ── Code Playground (Isolated Sandbox Execution) ────────────────────────────
 @app.post("/api/playground/run")
-def run_playground(req: ExecuteRequest) -> Dict[str, Any]:
+def run_playground(
+    req: ExecuteRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    user_id = _get_optional_user_id(authorization)
     if req.language.lower() != "python":
         return {
             "status": "Error",
@@ -225,6 +332,7 @@ def run_playground(req: ExecuteRequest) -> Dict[str, Any]:
             runtime_ms=res["runtime_ms"],
             stdout=res["stdout"],
             stderr=res["stderr"],
+            user_id=user_id,
         )
         return res
 
@@ -245,7 +353,11 @@ def get_quiz(difficulty: str = Query("Beginner", pattern="^(Beginner|Intermediat
 
 
 @app.post("/api/quiz/submit")
-def submit_quiz(req: QuizSubmitRequest) -> Dict[str, Any]:
+def submit_quiz(
+    req: QuizSubmitRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    user_id = _get_optional_user_id(authorization)
     bank = QUIZ_BANK.get(req.difficulty, QUIZ_BANK["Beginner"])
     by_id = {q["id"]: q for q in bank}
     graded = []
@@ -280,6 +392,7 @@ def submit_quiz(req: QuizSubmitRequest) -> Dict[str, Any]:
         score=correct_count,
         total_questions=len(graded) or len(bank),
         answers=graded,
+        user_id=user_id,
     )
     # Also update individual topic quiz accuracies for adaptive learning
     if len(topics_seen) > 1:
@@ -288,5 +401,5 @@ def submit_quiz(req: QuizSubmitRequest) -> Dict[str, Any]:
             topic_stats.setdefault(g["topic"], []).append(1 if g["is_correct"] else 0)
         for t_name, hits in topic_stats.items():
             t_acc = (sum(hits) / len(hits)) * 100.0
-            db.update_topic_quiz_accuracy(t_name, t_acc)
+            db.update_topic_quiz_accuracy(t_name, t_acc, user_id=user_id)
     return {**saved, "difficulty": req.difficulty, "results": graded}
