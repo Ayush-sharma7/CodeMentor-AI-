@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sqlite3
@@ -27,10 +28,18 @@ class LocalDatabase:
         self._init_schema()
         self._seed_if_empty()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextlib.contextmanager
+    def _connect(self):
         conn = sqlite3.connect(str(self.db_path))
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
@@ -373,7 +382,67 @@ class LocalDatabase:
                 (new_name, new_level, new_goal, new_bio, user_id),
             )
             updated = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            conn.commit()
             return self._sanitize_user(updated)
+
+    def change_password(self, user_id: str, current_password: str, new_password: str) -> None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT password_hash FROM users WHERE id = ?", (user_id,)).fetchone()
+            if not row:
+                raise ValueError("User not found.")
+            if not verify_password(current_password, row["password_hash"] or ""):
+                raise PermissionError("Current password is incorrect.")
+            conn.execute(
+                "UPDATE users SET password_hash = ? WHERE id = ?",
+                (hash_password(new_password), user_id),
+            )
+            conn.commit()
+
+    def delete_user(self, user_id: str) -> None:
+        if user_id == "demo-student":
+            raise ValueError("The built-in demo account cannot be deleted.")
+        with self._connect() as conn:
+            for tbl in ("submissions", "learning_progress", "quiz_results", "ai_history"):
+                conn.execute(f"DELETE FROM {tbl} WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+            conn.commit()
+
+    def _touch_streak(self, conn: sqlite3.Connection, user_id: str, now_dt: datetime) -> None:
+        row = conn.execute(
+            "SELECT current_streak, best_streak, last_active_date FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+        if not row:
+            return
+        today = now_dt.date()
+        last_str = row["last_active_date"]
+        cur = int(row["current_streak"] or 0)
+        best = int(row["best_streak"] or 0)
+        if last_str == today.isoformat():
+            new_cur = max(1, cur)
+        elif last_str == (today - timedelta(days=1)).isoformat():
+            new_cur = cur + 1
+        else:
+            new_cur = 1
+        new_best = max(best, new_cur)
+        conn.execute(
+            "UPDATE users SET current_streak = ?, best_streak = ?, last_active_date = ? WHERE id = ?",
+            (new_cur, new_best, today.isoformat(), user_id),
+        )
+
+    def get_problem_status_map(self, user_id: str = "demo-student") -> Dict[str, str]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT problem_id, status FROM submissions WHERE user_id = ? AND problem_id IS NOT NULL",
+                (user_id,),
+            ).fetchall()
+            status_map: Dict[str, str] = {}
+            for r in rows:
+                pid, st = r["problem_id"], r["status"]
+                if status_map.get(pid) == "Passed":
+                    continue
+                status_map[pid] = "Passed" if st == "Passed" else "Attempted"
+            return status_map
 
     def list_problems(self, topic: str | None = None, difficulty: str | None = None) -> List[Dict[str, Any]]:
         query = "SELECT * FROM problems WHERE 1=1"
@@ -473,6 +542,8 @@ class LocalDatabase:
                     """,
                     (str(uuid.uuid4()), user_id, topic, 1, sol, 0.0, 60.0 if sol else 15.0, now),
                 )
+            self._touch_streak(conn, user_id, datetime.now(timezone.utc))
+            conn.commit()
         return {"id": sub_id, "status": status, "created_at": now}
 
     def get_recent_submissions(self, limit: int = 10, user_id: str = "demo-student") -> List[Dict[str, Any]]:
@@ -508,6 +579,8 @@ class LocalDatabase:
             # Blend quiz accuracy into topic progress if specific topic
             if topic and topic != "Mixed":
                 self._blend_topic_quiz(conn, user_id, topic, accuracy, now)
+            self._touch_streak(conn, user_id, datetime.now(timezone.utc))
+            conn.commit()
         return {"id": qid, "score": score, "total_questions": total_questions, "accuracy": accuracy, "created_at": now}
 
     def _blend_topic_quiz(self, conn: sqlite3.Connection, user_id: str, topic: str, accuracy: float, now: str) -> None:
@@ -537,6 +610,7 @@ class LocalDatabase:
     def update_topic_quiz_accuracy(self, topic: str, accuracy: float, user_id: str = "demo-student") -> None:
         with self._connect() as conn:
             self._blend_topic_quiz(conn, user_id, topic, accuracy, _now_iso())
+            conn.commit()
 
     def get_quiz_results(self, limit: int = 12, user_id: str = "demo-student") -> List[Dict[str, Any]]:
         with self._connect() as conn:
@@ -576,6 +650,7 @@ class LocalDatabase:
                     _now_iso(),
                 ),
             )
+            conn.commit()
 
     def get_ai_history(self, limit: int = 15, user_id: str = "demo-student") -> List[Dict[str, Any]]:
         with self._connect() as conn:
@@ -598,6 +673,7 @@ class LocalDatabase:
         avg_quiz_accuracy = round(sum(q["accuracy"] for q in quizzes) / len(quizzes), 1) if quizzes else 0.0
 
         with self._connect() as conn:
+            conn.commit()
             ai_count = conn.execute("SELECT COUNT(*) FROM ai_history WHERE user_id = ?", (user_id,)).fetchone()[0]
 
         return {

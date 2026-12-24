@@ -143,28 +143,37 @@ export default function AnalyticsView({ data, onOpenProblem }) {
 
       {/* Quiz Accuracy Trend */}
       <div className="glass-card rounded-2xl p-5">
-        <h3 className="text-sm font-semibold text-white mb-4">Quiz Accuracy Trend</h3>
-        <div className="h-56">
-          <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={trendData} margin={{ top: 5, right: 16, left: -18, bottom: 0 }}>
-              <defs>
-                <linearGradient id="accGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#10b981" stopOpacity={0.45} />
-                  <stop offset="95%" stopColor="#10b981" stopOpacity={0.02} />
-                </linearGradient>
-              </defs>
-              <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-              <XAxis dataKey="attempt" tick={{ fill: '#94a3b8', fontSize: 11 }} />
-              <YAxis domain={[0, 100]} tick={{ fill: '#94a3b8', fontSize: 11 }} />
-              <Tooltip
-                contentStyle={{ backgroundColor: '#0f172a', border: '1px solid #334155', borderRadius: 10, fontSize: 12 }}
-                labelFormatter={(_, payload) => payload?.[0]?.payload?.label || ''}
-                formatter={(value) => [`${value}%`, 'Accuracy']}
-              />
-              <Area type="monotone" dataKey="Accuracy" stroke="#10b981" strokeWidth={2.5} fill="url(#accGrad)" />
-            </AreaChart>
-          </ResponsiveContainer>
+        <div className="flex items-center justify-between mb-4">
+          <h3 className="text-sm font-semibold text-white">Quiz Accuracy Trend</h3>
+          <span className="text-xs text-slate-400">{trendData.length} quiz attempt(s)</span>
         </div>
+        {trendData.length === 0 ? (
+          <div className="h-44 flex items-center justify-center text-xs text-slate-400 bg-slate-900/50 rounded-xl border border-slate-800">
+            Take your first quiz in the AI Quiz tab to unlock your accuracy trend chart!
+          </div>
+        ) : (
+          <div className="h-56">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={trendData} margin={{ top: 5, right: 16, left: -18, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="accGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#10b981" stopOpacity={0.45} />
+                    <stop offset="95%" stopColor="#10b981" stopOpacity={0.02} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                <XAxis dataKey="attempt" tick={{ fill: '#94a3b8', fontSize: 11 }} />
+                <YAxis domain={[0, 100]} tick={{ fill: '#94a3b8', fontSize: 11 }} />
+                <Tooltip
+                  contentStyle={{ backgroundColor: '#0f172a', border: '1px solid #334155', borderRadius: 10, fontSize: 12 }}
+                  labelFormatter={(_, payload) => payload?.[0]?.payload?.label || ''}
+                  formatter={(value) => [`${value}%`, 'Accuracy']}
+                />
+                <Area type="monotone" dataKey="Accuracy" stroke="#10b981" strokeWidth={2.5} fill="url(#accGrad)" />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        )}
       </div>
     </div>
   )

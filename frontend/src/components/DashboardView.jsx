@@ -83,6 +83,11 @@ export default function DashboardView({ data, onNavigate, onOpenProblem }) {
               <span className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 border border-slate-700">
                 Adaptive Quiz: <strong className="text-cyan-300">{recommendation?.adaptive_quiz_difficulty}</strong>
               </span>
+              {user.goal && (
+                <span className="px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-200 border border-emerald-500/25">
+                  Goal: <strong>{user.goal}</strong>
+                </span>
+              )}
             </div>
           </div>
 

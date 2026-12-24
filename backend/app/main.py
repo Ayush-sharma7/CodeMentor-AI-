@@ -92,6 +92,18 @@ class ProfileUpdateRequest(BaseModel):
     bio: Optional[str] = None
 
 
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
+class ChatRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=1000)
+    code: str = ""
+    language: str = "python"
+    history: List[Dict[str, str]] = []
+
+
 def _get_optional_user_id(authorization: Optional[str]) -> str:
     if authorization and authorization.lower().startswith("bearer "):
         token = authorization.split(" ", 1)[1].strip()
@@ -168,6 +180,31 @@ def signout() -> Dict[str, Any]:
     return {"status": "signed_out"}
 
 
+@app.post("/api/auth/change-password")
+def change_password(
+    req: ChangePasswordRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    user_id = _require_user_id(authorization)
+    try:
+        db.change_password(user_id, req.current_password, req.new_password)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return {"status": "password_updated"}
+
+
+@app.delete("/api/auth/account")
+def delete_account(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    user_id = _require_user_id(authorization)
+    try:
+        db.delete_user(user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"status": "deleted"}
+
+
 # ── Health & Meta ───────────────────────────────────────────────────────────
 @app.get("/api/health")
 def health() -> Dict[str, Any]:
@@ -236,6 +273,25 @@ def static_analyze(req: ExecuteRequest) -> Dict[str, Any]:
     return analyze_code(req.code, req.language)
 
 
+@app.post("/api/chat")
+def follow_up_chat(req: ChatRequest) -> Dict[str, Any]:
+    return ai_engine.chat(
+        question=req.question,
+        code=req.code,
+        language=req.language,
+        history=req.history,
+    )
+
+
+@app.get("/api/assistant/history")
+def assistant_history(
+    limit: int = Query(15, ge=1, le=50),
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    user_id = _get_optional_user_id(authorization)
+    return {"history": db.get_ai_history(limit=limit, user_id=user_id)}
+
+
 # ── Knowledge Base (RAG) ────────────────────────────────────────────────────
 @app.get("/api/knowledge")
 def list_knowledge() -> Dict[str, Any]:
@@ -278,8 +334,17 @@ def list_topics(authorization: Optional[str] = Header(default=None)) -> Dict[str
 
 
 @app.get("/api/dsa/problems")
-def list_problems(topic: Optional[str] = None, difficulty: Optional[str] = None) -> Dict[str, Any]:
-    return {"problems": db.list_problems(topic=topic, difficulty=difficulty)}
+def list_problems(
+    topic: Optional[str] = None,
+    difficulty: Optional[str] = None,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    user_id = _get_optional_user_id(authorization)
+    status_map = db.get_problem_status_map(user_id=user_id)
+    probs = db.list_problems(topic=topic, difficulty=difficulty)
+    for p in probs:
+        p["user_status"] = status_map.get(p["id"], "Todo")
+    return {"problems": probs}
 
 
 @app.get("/api/dsa/problems/{problem_id}")

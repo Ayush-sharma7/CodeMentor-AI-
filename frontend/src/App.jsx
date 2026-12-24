@@ -22,6 +22,7 @@ import AnalyticsView from './components/AnalyticsView.jsx'
 import ProfileMenu from './components/ProfileMenu.jsx'
 import AuthModal from './components/AuthModal.jsx'
 import ProfileModal from './components/ProfileModal.jsx'
+import ErrorBoundary from './components/ErrorBoundary.jsx'
 
 const NAV_ITEMS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -63,8 +64,13 @@ export default function App() {
       const [h, d] = await Promise.all([api.health(), api.dashboard()])
       setHealth(h)
       setDashboard(d)
+      if (authStorage.getToken() && d?.user?.id && d.user.id !== 'demo-student') {
+        setAuthUser(d.user)
+      } else if (authStorage.getToken() && d?.user?.id === 'demo-student') {
+        setAuthUser((prev) => (prev ? d.user : prev))
+      }
     } catch {
-      // Backend may still be booting
+      setHealth({ status: 'error' })
     }
   }, [])
 
@@ -109,6 +115,13 @@ export default function App() {
     authStorage.setToken('')
     setAuthUser(null)
     showToast('Signed out successfully.')
+    refreshDashboard()
+  }
+
+  const handleAccountDeleted = () => {
+    authStorage.setToken('')
+    setAuthUser(null)
+    showToast('Account deleted.')
     refreshDashboard()
   }
 
@@ -270,49 +283,52 @@ export default function App() {
         </header>
 
         <main className="flex-1 p-4 lg:p-7 max-w-[1440px] w-full mx-auto">
-          {tab === 'dashboard' && (
-            <DashboardView
-              data={dashboard}
-              onNavigate={setTab}
-              onOpenProblem={openProblemInDsa}
-            />
-          )}
-          {tab === 'assistant' && (
-            <AssistantView
-              initialCode={assistantCode}
-              initialMode={assistantMode}
-              initialError={assistantError}
-              onOpenInPlayground={openCodeInPlayground}
-              onRefreshDashboard={refreshDashboard}
-            />
-          )}
-          {tab === 'dsa' && (
-            <DsaLearningView
-              initialProblemId={dsaProblemId}
-              onSolveInPlayground={solveInPlayground}
-            />
-          )}
-          {tab === 'playground' && (
-            <PlaygroundView
-              initialCode={playgroundCode}
-              initialProblemId={playgroundProblemId}
-              onAskAI={askAI}
-              onRefreshDashboard={refreshDashboard}
-            />
-          )}
-          {tab === 'quiz' && (
-            <QuizView
-              recommendedDifficulty={dashboard?.recommendation?.adaptive_quiz_difficulty}
-              quizHistory={dashboard?.quiz_results}
-              onRefreshDashboard={refreshDashboard}
-            />
-          )}
-          {tab === 'analytics' && (
-            <AnalyticsView
-              data={dashboard}
-              onOpenProblem={openProblemInDsa}
-            />
-          )}
+          <ErrorBoundary key={tab}>
+            {tab === 'dashboard' && (
+              <DashboardView
+                data={dashboard}
+                onNavigate={setTab}
+                onOpenProblem={openProblemInDsa}
+              />
+            )}
+            {tab === 'assistant' && (
+              <AssistantView
+                initialCode={assistantCode}
+                initialMode={assistantMode}
+                initialError={assistantError}
+                onOpenInPlayground={openCodeInPlayground}
+                onRefreshDashboard={refreshDashboard}
+              />
+            )}
+            {tab === 'dsa' && (
+              <DsaLearningView
+                initialProblemId={dsaProblemId}
+                onSolveInPlayground={solveInPlayground}
+                onAskAI={askAI}
+              />
+            )}
+            {tab === 'playground' && (
+              <PlaygroundView
+                initialCode={playgroundCode}
+                initialProblemId={playgroundProblemId}
+                onAskAI={askAI}
+                onRefreshDashboard={refreshDashboard}
+              />
+            )}
+            {tab === 'quiz' && (
+              <QuizView
+                recommendedDifficulty={dashboard?.recommendation?.adaptive_quiz_difficulty}
+                quizHistory={dashboard?.quiz_results}
+                onRefreshDashboard={refreshDashboard}
+              />
+            )}
+            {tab === 'analytics' && (
+              <AnalyticsView
+                data={dashboard}
+                onOpenProblem={openProblemInDsa}
+              />
+            )}
+          </ErrorBoundary>
         </main>
       </div>
 
@@ -329,6 +345,7 @@ export default function App() {
         onClose={() => setProfileModalOpen(false)}
         onUpdated={handleProfileUpdated}
         onSignOut={handleSignOut}
+        onAccountDeleted={handleAccountDeleted}
       />
     </div>
   )

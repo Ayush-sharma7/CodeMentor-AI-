@@ -14,6 +14,10 @@ import {
   Play,
   Loader2,
   Cpu,
+  Copy,
+  Check,
+  MessageSquare,
+  Send,
 } from 'lucide-react'
 import { api } from '../api.js'
 
@@ -44,6 +48,44 @@ export default function AssistantView({ initialCode, initialMode, initialError, 
   const [kbTitle, setKbTitle] = useState('')
   const [kbContent, setKbContent] = useState('')
   const [kbMsg, setKbMsg] = useState('')
+  const [copied, setCopied] = useState(false)
+  const [chatInput, setChatInput] = useState('')
+  const [chatMessages, setChatMessages] = useState([])
+  const [chatLoading, setChatLoading] = useState(false)
+
+  const copyImproved = async () => {
+    if (!result?.improved_code) return
+    try {
+      await navigator.clipboard.writeText(result.improved_code)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1800)
+    } catch {
+      // clipboard denied
+    }
+  }
+
+  const sendFollowUp = async (e) => {
+    e.preventDefault()
+    const q = chatInput.trim()
+    if (!q || chatLoading) return
+    const nextHistory = [...chatMessages, { role: 'user', content: q }]
+    setChatMessages(nextHistory)
+    setChatInput('')
+    setChatLoading(true)
+    try {
+      const res = await api.chat({
+        question: q,
+        code: mode === 'generate' ? result?.improved_code || '' : code,
+        language,
+        history: nextHistory,
+      })
+      setChatMessages([...nextHistory, { role: 'assistant', content: res.reply }])
+    } catch (err) {
+      setChatMessages([...nextHistory, { role: 'assistant', content: `Error: ${err.message}` }])
+    } finally {
+      setChatLoading(false)
+    }
+  }
 
   useEffect(() => {
     api.presets().then((r) => setPresets(r.presets || [])).catch(() => {})
@@ -452,6 +494,13 @@ export default function AssistantView({ initialCode, initialMode, initialError, 
                       {result.mode === 'generate' ? 'Generated Code' : 'Suggested Improved Code'}
                     </h4>
                     <div className="flex gap-2">
+                      <button
+                        onClick={copyImproved}
+                        className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700 cursor-pointer"
+                      >
+                        {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                        {copied ? 'Copied' : 'Copy'}
+                      </button>
                       {result.mode !== 'generate' && (
                         <button
                           onClick={applyImproved}
@@ -514,6 +563,46 @@ export default function AssistantView({ initialCode, initialMode, initialError, 
                   </div>
                 </div>
               )}
+
+              {/* Follow-Up Socratic Chat */}
+              <div className="pt-3 border-t border-slate-800 space-y-2.5">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  Ask a Follow-Up Question (Socratic Chat)
+                </h4>
+                {chatMessages.length > 0 && (
+                  <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
+                    {chatMessages.map((m, idx) => (
+                      <div
+                        key={idx}
+                        className={`p-2.5 rounded-xl text-xs leading-relaxed ${
+                          m.role === 'user'
+                            ? 'bg-indigo-500/20 border border-indigo-500/30 text-indigo-100 ml-8'
+                            : 'bg-slate-900 border border-slate-800 text-slate-200 mr-4'
+                        }`}
+                      >
+                        {m.content.replace(/\*\*/g, '')}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <form onSubmit={sendFollowUp} className="flex gap-2">
+                  <input
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    placeholder="e.g., Why is this O(n^2)? What edge case breaks it?"
+                    className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none focus:border-indigo-400"
+                  />
+                  <button
+                    type="submit"
+                    disabled={chatLoading || !chatInput.trim()}
+                    className="px-3 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white cursor-pointer"
+                    title="Send question"
+                  >
+                    {chatLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                  </button>
+                </form>
+              </div>
             </>
           )}
         </div>

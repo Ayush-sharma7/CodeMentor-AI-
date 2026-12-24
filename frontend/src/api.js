@@ -51,6 +51,9 @@ export const api = {
   dashboard: () => request('/dashboard'),
   assistant: (payload) =>
     request('/assistant', { method: 'POST', body: JSON.stringify(payload) }),
+  assistantHistory: (limit = 15) => request(`/assistant/history?limit=${limit}`),
+  chat: (payload) =>
+    request('/chat', { method: 'POST', body: JSON.stringify(payload) }),
   topics: () => request('/dsa/topics'),
   problems: (topic = 'All', difficulty = 'All') => {
     const params = new URLSearchParams()
@@ -76,6 +79,10 @@ export const api = {
     me: () => request('/auth/me'),
     updateProfile: (payload) =>
       request('/auth/profile', { method: 'PATCH', body: JSON.stringify(payload) }),
+    changePassword: (payload) =>
+      request('/auth/change-password', { method: 'POST', body: JSON.stringify(payload) }),
+    deleteAccount: () =>
+      request('/auth/account', { method: 'DELETE' }),
     signout: () => request('/auth/signout', { method: 'POST' }),
   },
 }

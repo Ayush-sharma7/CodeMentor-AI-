@@ -375,6 +375,78 @@ class AIMentorEngine:
         )
         return result
 
+    def chat(
+        self,
+        question: str,
+        code: str = "",
+        language: str = "python",
+        history: List[Dict[str, str]] | None = None,
+    ) -> Dict[str, Any]:
+        """Context-aware Socratic follow-up Q&A grounded in AST analysis and RAG docs."""
+        rag_sources = self.rag.retrieve(f"{question} {code[:300]}", top_k=2)
+        analysis = analyze_code(code, language=language) if code.strip() else None
+        provider = "demo"
+        reply = ""
+
+        if self.use_gemini:
+            ctx = "\n\n".join(f"[{s['source']} - {s['title']}]\n{s['content']}" for s in rag_sources)
+            hist_text = "\n".join(f"{m.get('role', 'user')}: {m.get('content', '')}" for m in (history or [])[-6:])
+            prompt = (
+                "You are CodeMentor AI, a concise, encouraging Socratic coding tutor. "
+                "Guide the student to understand the logic in 2-4 clear sentences instead of just dumping the full answer.\n"
+                f"Language: {language}\n"
+                f"Code:\n{code[:2000]}\n"
+                f"RAG Context:\n{ctx}\n"
+                f"Conversation so far:\n{hist_text}\n"
+                f"Student question: {question}\n"
+            )
+            raw = self._call_gemini(prompt)
+            if raw:
+                provider = "gemini"
+                reply = raw.strip()
+
+        if not reply:
+            q_low = question.lower()
+            if analysis and analysis.get("findings") and any(w in q_low for w in ("why", "bug", "error", "wrong", "fix", "line")):
+                top = analysis["findings"][0]
+                reply = (
+                    f"Great question! Look closely at line {top['line']} ({top['category']}): {top['message']} "
+                    f"Try this next step: {top['fix']}"
+                )
+            elif any(w in q_low for w in ("complex", "big-o", "time", "space", "fast", "slow", "optim")):
+                t = analysis["estimated_time_complexity"] if analysis else "O(n)"
+                s = analysis["estimated_space_complexity"] if analysis else "O(1)"
+                reply = (
+                    f"Your current snippet is roughly {t} time and {s} space. "
+                    "To speed it up, ask what work is being repeated — a HashMap/set turns O(n) searches into O(1), "
+                    "and memoization prevents recomputing overlapping recursive subproblems."
+                )
+            elif any(w in q_low for w in ("edge", "test", "case", "boundary")):
+                reply = (
+                    "Always test 4 boundary cases first: (1) empty input, (2) single element, "
+                    "(3) duplicate/negative values, and (4) a missing/impossible target. "
+                    "Which of those could break your loop condition or return value?"
+                )
+            elif rag_sources:
+                snippet = rag_sources[0]["content"].splitlines()[1:4]
+                clean_tip = " ".join(x.strip("-* ") for x in snippet if x.strip())[:240]
+                reply = (
+                    f"From **{rag_sources[0]['title']}**: {clean_tip} "
+                    "How does that idea apply to the next line you're stuck on?"
+                )
+            else:
+                reply = (
+                    "Let's break it down step by step: (1) What input does your function receive? "
+                    "(2) What should it return for the smallest valid input? "
+                    "(3) Trace one loop iteration by hand and compare with what you expected."
+                )
+
+        return {
+            "reply": reply,
+            "provider": provider,
+            "rag_sources": rag_sources,
+        }
+
     def _extract_json(self, raw: str) -> Dict[str, Any] | None:
         cleaned = raw.strip()
         if cleaned.startswith("```"):

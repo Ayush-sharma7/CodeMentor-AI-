@@ -8,6 +8,8 @@ import {
   ShieldCheck,
   Sparkles,
   RotateCcw,
+  Copy,
+  Check,
 } from 'lucide-react'
 import { api } from '../api.js'
 
@@ -20,6 +22,17 @@ export default function PlaygroundView({ initialCode, initialProblemId, onAskAI,
   )
   const [running, setRunning] = useState(false)
   const [output, setOutput] = useState(null)
+  const [copied, setCopied] = useState(false)
+
+  const copyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(code)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1800)
+    } catch {
+      // ignore
+    }
+  }
 
   useEffect(() => {
     api.problems().then((r) => setProblems(r.problems || [])).catch(() => {})
@@ -90,6 +103,14 @@ export default function PlaygroundView({ initialCode, initialProblemId, onAskAI,
 
         <div className="flex items-center gap-2">
           <button
+            onClick={copyCode}
+            className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+            title="Copy code"
+          >
+            {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+            {copied ? 'Copied' : 'Copy'}
+          </button>
+          <button
             onClick={() => onAskAI?.(code, 'debug', output?.stderr || '')}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 cursor-pointer"
           >
@@ -110,6 +131,7 @@ export default function PlaygroundView({ initialCode, initialProblemId, onAskAI,
           >
             {running ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
             {selectedProblemId ? 'Run & Submit Tests' : 'Run Code'}
+            <span className="hidden sm:inline text-[10px] opacity-70 ml-0.5">(Ctrl+↵)</span>
           </button>
         </div>
       </div>
@@ -121,7 +143,15 @@ export default function PlaygroundView({ initialCode, initialProblemId, onAskAI,
       )}
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-        <div className="xl:col-span-2 glass-card rounded-2xl overflow-hidden h-[480px]">
+        <div
+          className="xl:col-span-2 glass-card rounded-2xl overflow-hidden h-[480px]"
+          onKeyDown={(e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !running) {
+              e.preventDefault()
+              handleRun()
+            }
+          }}
+        >
           <Editor
             height="100%"
             language="python"

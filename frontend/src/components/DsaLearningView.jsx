@@ -7,6 +7,8 @@ import {
   Sparkles,
   ArrowRight,
   Layers,
+  CheckCircle2,
+  Clock,
 } from 'lucide-react'
 import { api } from '../api.js'
 
@@ -16,9 +18,10 @@ const diffColors = {
   Hard: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
 }
 
-export default function DsaLearningView({ initialProblemId, onSolveInPlayground }) {
+export default function DsaLearningView({ initialProblemId, onSolveInPlayground, onAskAI }) {
   const [topics, setTopics] = useState([])
   const [selectedTopic, setSelectedTopic] = useState('All')
+  const [selectedDifficulty, setSelectedDifficulty] = useState('All')
   const [problems, setProblems] = useState([])
   const [detail, setDetail] = useState(null)
   const [searchQuery, setSearchQuery] = useState('')
@@ -36,10 +39,11 @@ export default function DsaLearningView({ initialProblemId, onSolveInPlayground 
     }
   }, [initialProblemId])
 
-  const filterTopic = async (topicName) => {
+  const filterTopic = async (topicName, diff = selectedDifficulty) => {
     setSelectedTopic(topicName)
+    setSelectedDifficulty(diff)
     setSearchResults(null)
-    const r = await api.problems(topicName)
+    const r = await api.problems(topicName, diff)
     setProblems(r.problems || [])
   }
 
@@ -156,9 +160,29 @@ export default function DsaLearningView({ initialProblemId, onSolveInPlayground 
       {/* Problem Bank & Step-by-Step Mentor Detail */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
         <div className="glass-card rounded-2xl p-4 space-y-2 max-h-[560px] overflow-y-auto">
-          <p className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
-            Problems ({problems.length})
-          </p>
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+              Problems ({problems.length})
+            </p>
+            <div className="flex gap-1">
+              {['All', 'Easy', 'Medium', 'Hard'].map((d) => (
+                <button
+                  key={d}
+                  onClick={() => filterTopic(selectedTopic, d)}
+                  className={`text-[10px] px-2 py-0.5 rounded-full border cursor-pointer ${
+                    selectedDifficulty === d
+                      ? 'bg-indigo-500/25 text-indigo-200 border-indigo-400/50'
+                      : 'bg-slate-900 text-slate-400 border-slate-800 hover:bg-slate-800'
+                  }`}
+                >
+                  {d}
+                </button>
+              ))}
+            </div>
+          </div>
+          {problems.length === 0 && (
+            <p className="text-xs text-slate-500 py-8 text-center">No problems match these filters.</p>
+          )}
           {problems.map((p) => {
             const active = detail?.problem?.id === p.id
             return (
@@ -172,7 +196,11 @@ export default function DsaLearningView({ initialProblemId, onSolveInPlayground 
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <span className="text-sm font-medium text-white">{p.title}</span>
+                  <span className="text-sm font-medium text-white flex items-center gap-1.5">
+                    {p.user_status === 'Passed' && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+                    {p.user_status === 'Attempted' && <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                    <span>{p.title}</span>
+                  </span>
                   <span className={`text-[10px] px-2 py-0.5 rounded-full border shrink-0 ${diffColors[p.difficulty]}`}>
                     {p.difficulty}
                   </span>
@@ -207,14 +235,23 @@ export default function DsaLearningView({ initialProblemId, onSolveInPlayground 
                   </div>
                   <h2 className="text-xl font-bold text-white">{detail.problem.title}</h2>
                 </div>
-                <button
-                  onClick={() => onSolveInPlayground(detail.problem.id)}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-semibold shadow-lg shadow-indigo-500/20 cursor-pointer"
-                >
-                  <Code2 className="w-4 h-4" />
-                  Solve in Playground
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    onClick={() => onAskAI?.(detail.problem.solution_code, 'explain')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-indigo-200 border border-slate-700 text-xs font-medium cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Explain Logic
+                  </button>
+                  <button
+                    onClick={() => onSolveInPlayground(detail.problem.id)}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-semibold shadow-lg shadow-indigo-500/20 cursor-pointer"
+                  >
+                    <Code2 className="w-4 h-4" />
+                    Solve in Playground
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
 
               <p className="text-sm text-slate-200 leading-relaxed">{detail.problem.description}</p>

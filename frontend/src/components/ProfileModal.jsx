@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { X, Save, LogOut, Flame, Award, Loader2, CheckCircle2 } from 'lucide-react'
+import { X, Save, LogOut, Flame, Award, Loader2, CheckCircle2, KeyRound, Trash2 } from 'lucide-react'
 import { api } from '../api.js'
 
 function getInitials(name = '') {
@@ -9,7 +9,7 @@ function getInitials(name = '') {
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
 }
 
-export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut }) {
+export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut, onAccountDeleted }) {
   const [fullName, setFullName] = useState('')
   const [skillLevel, setSkillLevel] = useState('Beginner')
   const [goal, setGoal] = useState('')
@@ -17,6 +17,11 @@ export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut
   const [saving, setSaving] = useState(false)
   const [msg, setMsg] = useState('')
   const [error, setError] = useState('')
+  const [showPwdForm, setShowPwdForm] = useState(false)
+  const [curPwd, setCurPwd] = useState('')
+  const [newPwd, setNewPwd] = useState('')
+  const [pwdMsg, setPwdMsg] = useState('')
+  const [confirmDelete, setConfirmDelete] = useState(false)
 
   useEffect(() => {
     if (open && user) {
@@ -26,8 +31,38 @@ export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut
       setBio(user.bio || '')
       setMsg('')
       setError('')
+      setShowPwdForm(false)
+      setCurPwd('')
+      setNewPwd('')
+      setPwdMsg('')
+      setConfirmDelete(false)
     }
   }, [open, user])
+
+  const handlePasswordChange = async () => {
+    setPwdMsg('')
+    setError('')
+    try {
+      await api.auth.changePassword({ current_password: curPwd, new_password: newPwd })
+      setPwdMsg('Password updated!')
+      setCurPwd('')
+      setNewPwd('')
+      setShowPwdForm(false)
+    } catch (err) {
+      setError(err.message || 'Could not change password.')
+    }
+  }
+
+  const handleDeleteAccount = async () => {
+    setError('')
+    try {
+      await api.auth.deleteAccount()
+      onClose()
+      onAccountDeleted?.()
+    } catch (err) {
+      setError(err.message || 'Could not delete account.')
+    }
+  }
 
   if (!open || !user) return null
 
@@ -150,6 +185,82 @@ export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut
               <CheckCircle2 className="w-3.5 h-3.5" /> {msg}
             </p>
           )}
+          {pwdMsg && (
+            <p className="text-xs text-emerald-300 inline-flex items-center gap-1">
+              <CheckCircle2 className="w-3.5 h-3.5" /> {pwdMsg}
+            </p>
+          )}
+
+          {/* Security actions */}
+          <div className="pt-2 border-t border-slate-800 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setShowPwdForm((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-xs text-indigo-300 hover:text-indigo-200 cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                {showPwdForm ? 'Cancel Password Change' : 'Change Password'}
+              </button>
+              {user.id !== 'demo-student' && (
+                confirmDelete ? (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleDeleteAccount}
+                      className="text-[11px] px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer"
+                    >
+                      Confirm Delete
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(false)}
+                      className="text-[11px] text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(true)}
+                    className="inline-flex items-center gap-1 text-[11px] text-rose-400/80 hover:text-rose-300 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" /> Delete Account
+                  </button>
+                )
+              )}
+            </div>
+
+            {showPwdForm && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                <input
+                  type="password"
+                  placeholder="Current password"
+                  value={curPwd}
+                  onChange={(e) => setCurPwd(e.target.value)}
+                  className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-indigo-400"
+                />
+                <div className="flex gap-1.5">
+                  <input
+                    type="password"
+                    placeholder="New password (6+)"
+                    value={newPwd}
+                    onChange={(e) => setNewPwd(e.target.value)}
+                    className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-indigo-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={handlePasswordChange}
+                    disabled={!curPwd || newPwd.length < 6}
+                    className="px-2.5 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
+                  >
+                    Update
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
 
           <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-3">
             <button
