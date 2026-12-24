@@ -3,23 +3,24 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 DSA_TOPICS: List[Dict[str, Any]] = [
-    {"id": "Arrays", "name": "Arrays", "level": "Beginner", "prerequisites": [], "summary": "Contiguous storage, prefix sums, binary search, and in-place manipulation."},
-    {"id": "Strings", "name": "Strings", "level": "Beginner", "prerequisites": ["Arrays"], "summary": "Immutability, character counting, palindromes, and pattern matching."},
-    {"id": "HashMap", "name": "HashMap", "level": "Beginner", "prerequisites": ["Arrays"], "summary": "O(1) frequency maps, complement lookups, and grouping keys."},
-    {"id": "Two Pointers", "name": "Two Pointers", "level": "Beginner", "prerequisites": ["Arrays", "Strings"], "summary": "Opposite-end and fast/slow pointers to eliminate nested loops."},
-    {"id": "Sliding Window", "name": "Sliding Window", "level": "Intermediate", "prerequisites": ["Arrays", "HashMap"], "summary": "Fixed and variable contiguous subarray/substring windows in O(n)."},
-    {"id": "Linked Lists", "name": "Linked Lists", "level": "Intermediate", "prerequisites": ["Two Pointers"], "summary": "Pointer rewiring, dummy heads, reversal, and cycle detection."},
-    {"id": "Stack and Queue", "name": "Stack and Queue", "level": "Intermediate", "prerequisites": ["Arrays"], "summary": "LIFO/FIFO, monotonic stacks, valid parentheses, and deque BFS."},
-    {"id": "Trees", "name": "Trees", "level": "Intermediate", "prerequisites": ["Stack and Queue"], "summary": "Recursive DFS, level-order BFS, BST invariants, and subtree problems."},
-    {"id": "Graphs", "name": "Graphs", "level": "Advanced", "prerequisites": ["Trees", "Stack and Queue"], "summary": "Adjacency lists, BFS/DFS, connected components, topo sort, and Dijkstra."},
-    {"id": "Dynamic Programming", "name": "Dynamic Programming", "level": "Advanced", "prerequisites": ["Arrays", "HashMap"], "summary": "State definition, recurrence relations, memoization, and tabulation."},
+    {"id": "Arrays", "name": "Arrays", "level": "Beginner", "prerequisites": [], "est_hours": 4, "summary": "Contiguous storage, prefix sums, two pointers, and in-place manipulation in Python lists."},
+    {"id": "Strings", "name": "Strings", "level": "Beginner", "prerequisites": ["Arrays"], "est_hours": 3, "summary": "Immutability, slicing, character frequency maps, palindromes, and anagrams."},
+    {"id": "Searching", "name": "Searching", "level": "Beginner", "prerequisites": ["Arrays"], "est_hours": 3, "summary": "Linear search, binary search invariants, lower/upper bounds, and rotated search."},
+    {"id": "Sorting", "name": "Sorting", "level": "Beginner", "prerequisites": ["Arrays"], "est_hours": 4, "summary": "Bubble/insertion intuition, merge sort, quick sort, Python Timsort, and custom keys."},
+    {"id": "Recursion", "name": "Recursion", "level": "Intermediate", "prerequisites": ["Arrays", "Strings"], "est_hours": 5, "summary": "Base cases, call stack tracing, divide-and-conquer, and backtracking fundamentals."},
+    {"id": "Linked Lists", "name": "Linked Lists", "level": "Intermediate", "prerequisites": ["Arrays"], "est_hours": 5, "summary": "Node references, dummy heads, reversal, fast/slow pointers, and cycle detection."},
+    {"id": "Stacks", "name": "Stacks", "level": "Intermediate", "prerequisites": ["Arrays"], "est_hours": 4, "summary": "LIFO mechanics, valid parentheses, undo buffers, and monotonic stacks."},
+    {"id": "Queues", "name": "Queues", "level": "Intermediate", "prerequisites": ["Arrays"], "est_hours": 3, "summary": "FIFO mechanics, collections.deque O(1) ops, sliding windows, and BFS queues."},
+    {"id": "Trees", "name": "Trees", "level": "Intermediate", "prerequisites": ["Recursion", "Queues"], "est_hours": 6, "summary": "DFS traversals (pre/in/post), level-order BFS, BST invariants, and subtree heights."},
+    {"id": "Graphs", "name": "Graphs", "level": "Advanced", "prerequisites": ["Trees", "Queues", "Stacks"], "est_hours": 7, "summary": "Adjacency lists, BFS shortest path, DFS components, topological sort, and Dijkstra."},
+    {"id": "Dynamic Programming", "name": "Dynamic Programming", "level": "Advanced", "prerequisites": ["Recursion", "Arrays"], "est_hours": 8, "summary": "State definition, recurrence relations, memoization (@lru_cache), and bottom-up DP."},
 ]
 
 DSA_PROBLEMS: List[Dict[str, Any]] = [
     {
         "id": "two-sum",
         "title": "Two Sum",
-        "topic": "HashMap",
+        "topic": "Arrays",
         "difficulty": "Easy",
         "description": "Given an integer list `nums` and an integer `target`, return the indices of the two numbers such that they add up to `target`. You may assume each input has exactly one solution.",
         "constraints": "2 <= len(nums) <= 10^4, -10^9 <= nums[i] <= 10^9",
@@ -47,7 +48,7 @@ DSA_PROBLEMS: List[Dict[str, Any]] = [
     {
         "id": "binary-search",
         "title": "Binary Search",
-        "topic": "Arrays",
+        "topic": "Searching",
         "difficulty": "Easy",
         "description": "Given a sorted list of integers `nums` and a `target`, return the index of `target` if it exists, otherwise return `-1`.",
         "constraints": "1 <= len(nums) <= 10^4, nums is sorted in ascending order",
@@ -103,7 +104,7 @@ DSA_PROBLEMS: List[Dict[str, Any]] = [
     {
         "id": "valid-palindrome",
         "title": "Valid Palindrome",
-        "topic": "Two Pointers",
+        "topic": "Strings",
         "difficulty": "Easy",
         "description": "Given a string `s`, return `True` if it is a palindrome after converting all uppercase letters to lowercase and removing non-alphanumeric characters.",
         "constraints": "1 <= len(s) <= 2 * 10^5",
@@ -131,7 +132,7 @@ DSA_PROBLEMS: List[Dict[str, Any]] = [
     {
         "id": "longest-unique-substring",
         "title": "Longest Substring Without Repeating Characters",
-        "topic": "Sliding Window",
+        "topic": "Strings",
         "difficulty": "Medium",
         "description": "Given a string `s`, find the length of the longest contiguous substring without duplicate characters.",
         "constraints": "0 <= len(s) <= 5 * 10^4",
@@ -188,7 +189,7 @@ DSA_PROBLEMS: List[Dict[str, Any]] = [
     {
         "id": "valid-parentheses",
         "title": "Valid Parentheses",
-        "topic": "Stack and Queue",
+        "topic": "Stacks",
         "difficulty": "Easy",
         "description": "Given a string `s` containing only `(`, `)`, `{`, `}`, `[`, `]`, determine if the input string has validly matched and nested brackets.",
         "constraints": "1 <= len(s) <= 10^4",
@@ -329,7 +330,7 @@ DSA_PROBLEMS: List[Dict[str, Any]] = [
     {
         "id": "max-sum-subarray-k",
         "title": "Maximum Sum Subarray of Size K",
-        "topic": "Sliding Window",
+        "topic": "Arrays",
         "difficulty": "Easy",
         "description": "Given an integer array `nums` and window size `k`, find the maximum sum of any contiguous subarray of length `k`.",
         "constraints": "1 <= k <= len(nums) <= 10^5",
@@ -350,6 +351,84 @@ DSA_PROBLEMS: List[Dict[str, Any]] = [
             {"args": [[2, 3, 4, 1, 5], 2], "expected": 7},
         ],
         "tags": ["sliding window", "array", "subarray", "prefix"],
+    },
+    {
+        "id": "merge-sort-array",
+        "title": "Merge Sort",
+        "topic": "Sorting",
+        "difficulty": "Medium",
+        "description": "Given a list of integers `nums`, return a new list sorted in ascending order using Merge Sort (do not call built-in `.sort()`).",
+        "constraints": "0 <= len(nums) <= 10^4",
+        "examples": [
+            {"input": "nums = [5, 2, 3, 1]", "output": "[1, 2, 3, 5]"},
+        ],
+        "hints": [
+            "Base case: a list of length 0 or 1 is already sorted.",
+            "Split at `mid = len(nums) // 2`, recursively sort both halves, then merge with two pointers.",
+        ],
+        "starter_code": "def solve(nums):\n    if len(nums) <= 1:\n        return nums\n    mid = len(nums) // 2\n    left = solve(nums[:mid])\n    right = solve(nums[mid:])\n    merged, i, j = [], 0, 0\n    while i < len(left) and j < len(right):\n        if left[i] <= right[j]:\n            merged.append(left[i]); i += 1\n        else:\n            merged.append(right[j]); j += 1\n    return merged + left[i:] + right[j:]\n",
+        "solution_code": "def solve(nums):\n    if len(nums) <= 1:\n        return nums\n    mid = len(nums) // 2\n    left = solve(nums[:mid])\n    right = solve(nums[mid:])\n    merged, i, j = [], 0, 0\n    while i < len(left) and j < len(right):\n        if left[i] <= right[j]:\n            merged.append(left[i]); i += 1\n        else:\n            merged.append(right[j]); j += 1\n    return merged + left[i:] + right[j:]\n",
+        "solution_explanation": "Divide-and-conquer splits the array log(n) times and merges linearly -> guaranteed O(n log n) time, O(n) space.",
+        "time_complexity": "O(n log n)",
+        "space_complexity": "O(n)",
+        "test_cases": [
+            {"args": [[5, 2, 3, 1]], "expected": [1, 2, 3, 5]},
+            {"args": [[10, -1, 2, 0]], "expected": [-1, 0, 2, 10]},
+            {"args": [[]], "expected": []},
+        ],
+        "tags": ["sorting", "merge sort", "divide and conquer", "recursion"],
+    },
+    {
+        "id": "factorial-recursion",
+        "title": "Factorial Using Recursion",
+        "topic": "Recursion",
+        "difficulty": "Easy",
+        "description": "Given a non-negative integer `n`, compute `n!` recursively.",
+        "constraints": "0 <= n <= 15",
+        "examples": [
+            {"input": "n = 5", "output": "120"},
+            {"input": "n = 0", "output": "1"},
+        ],
+        "hints": [
+            "Define the base case carefully: `0! = 1` and `1! = 1`.",
+            "Recursive step: `n * solve(n - 1)`.",
+        ],
+        "starter_code": "def solve(n):\n    if n <= 1:\n        return 1\n    return n * solve(n - 1)\n",
+        "solution_code": "def solve(n):\n    if n <= 1:\n        return 1\n    return n * solve(n - 1)\n",
+        "solution_explanation": "Each recursive call shrinks `n` by 1 until reaching the base case `n <= 1`, multiplying results as the call stack unwinds.",
+        "time_complexity": "O(n)",
+        "space_complexity": "O(n)",
+        "test_cases": [
+            {"args": [0], "expected": 1},
+            {"args": [1], "expected": 1},
+            {"args": [5], "expected": 120},
+        ],
+        "tags": ["recursion", "base case", "call stack", "math"],
+    },
+    {
+        "id": "queue-recent-calls",
+        "title": "Recent Requests Counter (Queue)",
+        "topic": "Queues",
+        "difficulty": "Easy",
+        "description": "Given a sorted list of ping timestamps `times`, return for each timestamp how many pings occurred in the inclusive range `[t - 3000, t]` using a FIFO queue.",
+        "constraints": "1 <= len(times) <= 10^4",
+        "examples": [
+            {"input": "times = [1, 100, 3001, 3002]", "output": "[1, 2, 3, 3]"},
+        ],
+        "hints": [
+            "Use `collections.deque` so removing expired front elements costs O(1).",
+            "Append `t`, then `while q[0] < t - 3000: q.popleft()`, and record `len(q)`.",
+        ],
+        "starter_code": "from collections import deque\n\ndef solve(times):\n    q = deque()\n    out = []\n    for t in times:\n        q.append(t)\n        while q[0] < t - 3000:\n            q.popleft()\n        out.append(len(q))\n    return out\n",
+        "solution_code": "from collections import deque\n\ndef solve(times):\n    q = deque()\n    out = []\n    for t in times:\n        q.append(t)\n        while q[0] < t - 3000:\n            q.popleft()\n        out.append(len(q))\n    return out\n",
+        "solution_explanation": "Timestamps arrive in increasing order, so expired timestamps always sit at the front of the FIFO queue -> amortized O(n) total.",
+        "time_complexity": "O(n)",
+        "space_complexity": "O(n)",
+        "test_cases": [
+            {"args": [[1, 100, 3001, 3002]], "expected": [1, 2, 3, 3]},
+            {"args": [[10, 5000]], "expected": [1, 1]},
+        ],
+        "tags": ["queue", "deque", "fifo", "sliding window"],
     },
 ]
 

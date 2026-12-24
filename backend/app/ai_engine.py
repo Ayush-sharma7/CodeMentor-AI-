@@ -8,6 +8,8 @@ from typing import Any, Dict, List
 
 from .analyzer import analyze_code
 from .config import GEMINI_API_KEY, GEMINI_MODEL
+from .dsa_data import QUIZ_BANK
+from .learning_bank import EXTRA_QUIZ_QUESTIONS, INTERVIEW_BANK
 from .rag import LocalRAGEngine
 
 _GENAI_V2 = False
@@ -559,6 +561,156 @@ class AIMentorEngine:
             "reply": reply,
             "provider": provider,
             "rag_sources": rag_sources,
+        }
+
+    def generate_quiz(self, topic: str = "Mixed", difficulty: str = "Beginner", count: int = 5) -> List[Dict[str, Any]]:
+        """Generate topic- & difficulty-aware MCQs (Gemini when configured, expanded bank fallback)."""
+        count = max(1, min(10, int(count)))
+        if self.use_gemini:
+            rag_ctx = "\n".join(r["content"][:300] for r in self.rag.retrieve(f"{topic} python", top_k=2))
+            prompt = (
+                f"Generate {count} multiple-choice Python/DSA quiz questions on topic '{topic}' at '{difficulty}' difficulty.\n"
+                f"Context:\n{rag_ctx}\n"
+                "Return JSON array ONLY. Each item must have keys: "
+                '{"id": "ai-q1", "topic": "...", "question": "...", "options": ["A", "B", "C", "D"], "answer_index": 0, "explanation": "..."}'
+            )
+            raw = self._call_gemini(prompt)
+            if raw:
+                cleaned = re.sub(r"^```(?:json)?|```$", "", raw.strip()).strip()
+                try:
+                    parsed = json.loads(cleaned)
+                    if isinstance(parsed, list) and len(parsed) >= 1:
+                        valid = [
+                            q for q in parsed
+                            if isinstance(q, dict) and q.get("question") and isinstance(q.get("options"), list) and len(q["options"]) == 4
+                        ]
+                        if valid:
+                            return valid[:count]
+                except Exception:
+                    pass
+
+        # Deterministic smart pool combining difficulty bank + extra 11-topic bank
+        pool: List[Dict[str, Any]] = []
+        for q in QUIZ_BANK.get(difficulty, []) + EXTRA_QUIZ_QUESTIONS:
+            pool.append({**q, "difficulty": q.get("difficulty", difficulty)})
+        for lvl, qs in QUIZ_BANK.items():
+            if lvl != difficulty:
+                pool.extend({**q, "difficulty": lvl} for q in qs)
+
+        if topic and topic != "Mixed":
+            t_low = topic.lower()
+            exact = [q for q in pool if q["topic"].lower() == t_low or t_low in q["topic"].lower()]
+            others = [q for q in pool if q not in exact]
+            selected = exact + others
+        else:
+            selected = pool
+
+        # Deduplicate by id
+        seen_ids = set()
+        unique = []
+        for q in selected:
+            if q["id"] in seen_ids:
+                continue
+            seen_ids.add(q["id"])
+            unique.append(q)
+            if len(unique) >= count:
+                break
+        return unique
+
+    def pick_interview_question(self, topic: str = "Arrays", difficulty: str = "Beginner") -> Dict[str, Any]:
+        """Generate or select a Python interview question tailored to topic & difficulty."""
+        bank = INTERVIEW_BANK.get(topic) or INTERVIEW_BANK["Arrays"]
+        matched = [q for q in bank if q["difficulty"] == difficulty] or bank
+        base = matched[0]
+        if self.use_gemini:
+            prompt = (
+                f"Generate 1 concise Python/DSA technical interview question about '{topic}' at '{difficulty}' level.\n"
+                'Return JSON ONLY: {"question": "...", "hint": "...", "key_points": ["kw1","kw2","kw3","kw4"], "sample_solution": "..."}'
+            )
+            raw = self._call_gemini(prompt)
+            if raw:
+                parsed = self._extract_json(raw)
+                if parsed and parsed.get("question"):
+                    return {
+                        "topic": topic,
+                        "difficulty": difficulty,
+                        "question": parsed["question"],
+                        "hint": parsed.get("hint", base["hint"]),
+                        "key_points": parsed.get("key_points", base["key_points"]),
+                        "sample_solution": parsed.get("sample_solution", base["sample_solution"]),
+                    }
+        return {"topic": topic, "difficulty": difficulty, **base}
+
+    def evaluate_interview_answer(
+        self,
+        topic: str,
+        difficulty: str,
+        question: str,
+        user_answer: str,
+    ) -> Dict[str, Any]:
+        """Evaluate an interview response with score, strengths, mistakes, and improvement tips."""
+        ans_clean = (user_answer or "").strip()
+        if not ans_clean:
+            return {
+                "score": 0,
+                "verdict": "Incomplete",
+                "strengths": [],
+                "mistakes": ["No answer was submitted."],
+                "improvements": ["Write out your approach, data structure choice, and time/space complexity."],
+                "sample_solution": (INTERVIEW_BANK.get(topic) or INTERVIEW_BANK["Arrays"])[0]["sample_solution"],
+                "provider": "demo",
+            }
+
+        if self.use_gemini:
+            prompt = (
+                f"You are a supportive senior Python interviewer evaluating a {difficulty} candidate.\n"
+                f"Topic: {topic}\nQuestion: {question}\nCandidate Answer: {ans_clean}\n"
+                'Return JSON ONLY: {"score": 0-100, "verdict": "Strong|Good|Needs Work", '
+                '"strengths": ["..."], "mistakes": ["..."], "improvements": ["..."], "sample_solution": "..."}'
+            )
+            raw = self._call_gemini(prompt)
+            if raw:
+                parsed = self._extract_json(raw)
+                if parsed and isinstance(parsed.get("score"), (int, float)):
+                    parsed["score"] = max(0, min(100, int(parsed["score"])))
+                    parsed["provider"] = "gemini"
+                    return parsed
+
+        # Smart keyword + structure rubric fallback
+        bank = INTERVIEW_BANK.get(topic) or INTERVIEW_BANK["Arrays"]
+        ref = next((q for q in bank if q["question"] == question), bank[0])
+        lower = ans_clean.lower()
+        hits = [kp for kp in ref["key_points"] if kp in lower]
+        ratio = len(hits) / max(1, len(ref["key_points"]))
+        length_bonus = 15 if len(ans_clean.split()) >= 15 else (8 if len(ans_clean.split()) >= 7 else 0)
+        score = min(98, int(round(ratio * 80 + length_bonus)))
+        verdict = "Strong" if score >= 75 else ("Good" if score >= 48 else "Needs Work")
+
+        strengths = []
+        if hits:
+            strengths.append(f"Mentioned key concepts: {', '.join(hits[:4])}.")
+        if "o(" in lower:
+            strengths.append("Included Big-O complexity reasoning.")
+        if not strengths:
+            strengths.append("Good attempt at explaining your reasoning clearly.")
+
+        missed = [kp for kp in ref["key_points"] if kp not in lower][:3]
+        mistakes = [f"Missed key concept(s): {', '.join(missed)}."] if missed else []
+        if "o(" not in lower:
+            mistakes.append("Did not state time and space complexity.")
+
+        improvements = [
+            "Structure interview answers as: Intuition → Data Structure → Step-by-Step → Edge Cases → Time/Space Complexity.",
+            f"Compare your answer against the model explanation covering {topic}.",
+        ]
+        return {
+            "score": score,
+            "verdict": verdict,
+            "strengths": strengths,
+            "mistakes": mistakes,
+            "improvements": improvements,
+            "sample_solution": ref["sample_solution"],
+            "provider": "demo",
         }
 
     def _extract_json(self, raw: str) -> Dict[str, Any] | None:

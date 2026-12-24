@@ -29,6 +29,7 @@ from .config import (
 )
 from .db import LocalDatabase
 from .dsa_data import DEMO_SNIPPETS, DSA_TOPICS, QUIZ_BANK
+from .learning_bank import EXTRA_QUIZ_QUESTIONS
 from .rag import LocalRAGEngine
 from .recommender import ProblemRecommender
 from .sandbox import execute_python, get_sandbox_info, run_test_cases
@@ -76,6 +77,26 @@ class QuizSubmitRequest(BaseModel):
     topic: str = "Mixed"
     difficulty: str = "Beginner"
     answers: List[Dict[str, Any]]  # [{"id": "q-b1", "selected_index": 0}]
+
+
+class QuizGenerateRequest(BaseModel):
+    topic: str = "Mixed"
+    difficulty: str = Field("Beginner", pattern="^(Beginner|Intermediate|Advanced)$")
+    count: int = Field(5, ge=1, le=10)
+
+
+class InterviewStartRequest(BaseModel):
+    topic: str = "Arrays"
+    difficulty: str = Field("Beginner", pattern="^(Beginner|Intermediate|Advanced)$")
+
+
+class InterviewEvaluateRequest(BaseModel):
+    session_id: str
+    answer: str = Field("", max_length=4000)
+
+
+# Keep lightweight lookup for dynamically generated quizzes
+_GENERATED_QUIZ_CACHE: Dict[str, Dict[str, Any]] = {}
 
 
 class KnowledgeUploadRequest(BaseModel):
@@ -478,14 +499,31 @@ def get_quiz(difficulty: str = Query("Beginner", pattern="^(Beginner|Intermediat
     return {"difficulty": difficulty, "questions": safe_qs}
 
 
+@app.post("/api/quiz/generate")
+def generate_quiz(req: QuizGenerateRequest) -> Dict[str, Any]:
+    raw_qs = ai_engine.generate_quiz(topic=req.topic, difficulty=req.difficulty, count=req.count)
+    safe_qs = []
+    for q in raw_qs:
+        qid = str(q["id"])
+        _GENERATED_QUIZ_CACHE[qid] = q
+        safe_qs.append({"id": qid, "topic": q["topic"], "question": q["question"], "options": q["options"]})
+    return {"topic": req.topic, "difficulty": req.difficulty, "questions": safe_qs}
+
+
 @app.post("/api/quiz/submit")
 def submit_quiz(
     req: QuizSubmitRequest,
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     user_id = _get_optional_user_id(authorization)
-    bank = QUIZ_BANK.get(req.difficulty, QUIZ_BANK["Beginner"])
-    by_id = {q["id"]: q for q in bank}
+    all_bank: Dict[str, Dict[str, Any]] = {}
+    for qs in QUIZ_BANK.values():
+        for q in qs:
+            all_bank[q["id"]] = q
+    for q in EXTRA_QUIZ_QUESTIONS:
+        all_bank[q["id"]] = q
+    all_bank.update(_GENERATED_QUIZ_CACHE)
+
     graded = []
     correct_count = 0
     topics_seen = set()
@@ -493,7 +531,7 @@ def submit_quiz(
     for ans in req.answers:
         qid = ans.get("id")
         selected = ans.get("selected_index")
-        q = by_id.get(qid)
+        q = all_bank.get(qid)
         if not q:
             continue
         topics_seen.add(q["topic"])
@@ -516,11 +554,10 @@ def submit_quiz(
         topic=req.topic if req.topic != "Mixed" else (next(iter(topics_seen)) if len(topics_seen) == 1 else "Mixed"),
         difficulty=req.difficulty,
         score=correct_count,
-        total_questions=len(graded) or len(bank),
+        total_questions=len(graded) or len(req.answers) or 1,
         answers=graded,
         user_id=user_id,
     )
-    # Also update individual topic quiz accuracies for adaptive learning
     if len(topics_seen) > 1:
         topic_stats: Dict[str, List[int]] = {}
         for g in graded:
@@ -529,3 +566,69 @@ def submit_quiz(
             t_acc = (sum(hits) / len(hits)) * 100.0
             db.update_topic_quiz_accuracy(t_name, t_acc, user_id=user_id)
     return {**saved, "difficulty": req.difficulty, "results": graded}
+
+
+# ── AI Interview Preparation ────────────────────────────────────────────────
+@app.post("/api/interview/start")
+def start_interview(
+    req: InterviewStartRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    user_id = _get_optional_user_id(authorization)
+    picked = ai_engine.pick_interview_question(topic=req.topic, difficulty=req.difficulty)
+    session = db.create_interview_session(
+        user_id=user_id,
+        topic=picked["topic"],
+        difficulty=picked["difficulty"],
+        question=picked["question"],
+        hint=picked.get("hint", ""),
+    )
+    return {"session": session}
+
+
+@app.post("/api/interview/evaluate")
+def evaluate_interview(
+    req: InterviewEvaluateRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    user_id = _get_optional_user_id(authorization)
+    # Find session to get topic/difficulty/question
+    history = db.get_interview_history(limit=50, user_id=user_id)
+    target = next((h for h in history if h["id"] == req.session_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="Interview session not found.")
+    ev = ai_engine.evaluate_interview_answer(
+        topic=target["topic"],
+        difficulty=target["difficulty"],
+        question=target["question"],
+        user_answer=req.answer,
+    )
+    saved = db.save_interview_evaluation(
+        session_id=req.session_id,
+        user_id=user_id,
+        user_answer=req.answer,
+        score=ev["score"],
+        verdict=ev["verdict"],
+        feedback=ev,
+    )
+    return saved
+
+
+@app.get("/api/interview/history")
+def interview_history(
+    limit: int = Query(12, ge=1, le=50),
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    user_id = _get_optional_user_id(authorization)
+    return {"history": db.get_interview_history(limit=limit, user_id=user_id)}
+
+
+# ── Personalized Learning Roadmap ───────────────────────────────────────────
+@app.get("/api/roadmap")
+def get_roadmap(
+    level: str = Query("Beginner", pattern="^(Beginner|Intermediate|Advanced)$"),
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    user_id = _get_optional_user_id(authorization)
+    progress = db.get_progress(user_id=user_id)
+    return recommender.build_roadmap(progress, target_level=level)

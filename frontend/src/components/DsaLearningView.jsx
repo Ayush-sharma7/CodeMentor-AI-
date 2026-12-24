@@ -70,7 +70,7 @@ export default function DsaLearningView({ initialProblemId, onSolveInPlayground,
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-3">
           <div className="flex items-center gap-2">
             <Layers className="w-4 h-4 text-indigo-300" />
-            <h3 className="text-sm font-semibold text-white">DSA Learning Roadmap (10 Core Topics)</h3>
+            <h3 className="text-sm font-semibold text-white">DSA Learning Roadmap (11 Python Topics)</h3>
           </div>
 
           <form onSubmit={handleSemanticSearch} className="flex gap-2 w-full md:w-80">

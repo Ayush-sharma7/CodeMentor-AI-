@@ -5,13 +5,31 @@ import {
   XCircle,
   Sparkles,
   RotateCcw,
+  Loader2,
 } from 'lucide-react'
 import { api } from '../api.js'
+import { ListSkeleton } from './Skeleton.jsx'
 
 const LEVELS = ['Beginner', 'Intermediate', 'Advanced']
+const TOPICS = [
+  'Mixed',
+  'Arrays',
+  'Strings',
+  'Searching',
+  'Sorting',
+  'Recursion',
+  'Linked Lists',
+  'Stacks',
+  'Queues',
+  'Trees',
+  'Graphs',
+  'Dynamic Programming',
+]
 
-export default function QuizView({ recommendedDifficulty, quizHistory, onRefreshDashboard }) {
+export default function QuizView({ recommendedDifficulty, initialTopic, quizHistory, onRefreshDashboard }) {
   const [difficulty, setDifficulty] = useState(recommendedDifficulty || 'Beginner')
+  const [topic, setTopic] = useState(initialTopic || 'Mixed')
+  const [count, setCount] = useState(5)
   const [userPickedDifficulty, setUserPickedDifficulty] = useState(false)
   const [questions, setQuestions] = useState([])
   const [answers, setAnswers] = useState({})
@@ -25,15 +43,19 @@ export default function QuizView({ recommendedDifficulty, quizHistory, onRefresh
   }, [recommendedDifficulty, userPickedDifficulty, difficulty])
 
   useEffect(() => {
-    loadQuiz(difficulty)
-  }, [difficulty])
+    if (initialTopic) setTopic(initialTopic)
+  }, [initialTopic])
 
-  const loadQuiz = async (lvl) => {
+  useEffect(() => {
+    generateQuiz(topic, difficulty, count)
+  }, [difficulty, topic, count])
+
+  const generateQuiz = async (t, lvl, n) => {
     setLoading(true)
     setResult(null)
     setAnswers({})
     try {
-      const res = await api.quiz(lvl)
+      const res = await api.generateQuiz({ topic: t, difficulty: lvl, count: n })
       setQuestions(res.questions || [])
     } finally {
       setLoading(false)
@@ -42,7 +64,7 @@ export default function QuizView({ recommendedDifficulty, quizHistory, onRefresh
 
   const handleSubmit = async () => {
     const payload = {
-      topic: 'Mixed',
+      topic,
       difficulty,
       answers: questions.map((q) => ({
         id: q.id,
@@ -59,38 +81,69 @@ export default function QuizView({ recommendedDifficulty, quizHistory, onRefresh
   return (
     <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
       <div className="xl:col-span-2 space-y-4">
-        {/* Difficulty Selector */}
-        <div className="glass-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            {LEVELS.map((lvl) => (
-              <button
-                key={lvl}
-                onClick={() => {
-                  setUserPickedDifficulty(true)
-                  setDifficulty(lvl)
-                }}
-                className={`px-4 py-2 rounded-xl text-xs font-semibold border transition cursor-pointer ${
-                  difficulty === lvl
-                    ? 'bg-indigo-500 text-white border-indigo-400 shadow-lg shadow-indigo-500/20'
-                    : 'bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-800'
-                }`}
-              >
-                {lvl}
-                {recommendedDifficulty === lvl && (
-                  <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-cyan-400/20 text-cyan-200">
-                    Adaptive
-                  </span>
-                )}
-              </button>
-            ))}
+        {/* Quiz Generator Controls */}
+        <div className="glass-card rounded-2xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {LEVELS.map((lvl) => (
+                <button
+                  key={lvl}
+                  onClick={() => {
+                    setUserPickedDifficulty(true)
+                    setDifficulty(lvl)
+                  }}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                    difficulty === lvl
+                      ? 'bg-indigo-500 text-white border-indigo-400'
+                      : 'bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-800'
+                  }`}
+                >
+                  {lvl}
+                  {recommendedDifficulty === lvl && (
+                    <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-cyan-400/20 text-cyan-200">
+                      Adaptive
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+
+            <button
+              onClick={() => generateQuiz(topic, difficulty, count)}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+            >
+              {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
+              New Quiz
+            </button>
           </div>
 
-          <button
-            onClick={() => loadQuiz(difficulty)}
-            className="inline-flex items-center gap-1.5 text-xs px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5" /> Reset Quiz
-          </button>
+          <div className="flex flex-wrap items-center gap-3 pt-1 border-t border-slate-800">
+            <label className="text-[11px] text-slate-400 flex items-center gap-2">
+              Topic:
+              <select
+                value={topic}
+                onChange={(e) => setTopic(e.target.value)}
+                className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-slate-100 outline-none"
+              >
+                {TOPICS.map((t) => (
+                  <option key={t} value={t}>{t}</option>
+                ))}
+              </select>
+            </label>
+            <label className="text-[11px] text-slate-400 flex items-center gap-2">
+              Questions:
+              <select
+                value={count}
+                onChange={(e) => setCount(Number(e.target.value))}
+                className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-slate-100 outline-none"
+              >
+                {[3, 5, 8].map((n) => (
+                  <option key={n} value={n}>{n}</option>
+                ))}
+              </select>
+            </label>
+          </div>
         </div>
 
         {/* Score Banner */}
@@ -105,23 +158,23 @@ export default function QuizView({ recommendedDifficulty, quizHistory, onRefresh
                   You scored {result.score} / {result.total_questions} ({result.accuracy}%)
                 </h3>
                 <p className="text-xs text-slate-300">
-                  Your topic mastery & adaptive difficulty recommendations have been updated!
+                  Topic mastery & adaptive recommendations updated from your quiz result.
                 </p>
               </div>
             </div>
             <button
-              onClick={() => loadQuiz(difficulty)}
+              onClick={() => generateQuiz(topic, difficulty, count)}
               className="px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-xs font-semibold text-white cursor-pointer"
             >
-              Try Again
+              Generate Again
             </button>
           </div>
         )}
 
         {/* Questions */}
         {loading ? (
-          <div className="glass-card rounded-2xl p-10 text-center text-slate-400 text-sm">
-            Loading {difficulty} quiz...
+          <div className="glass-card rounded-2xl p-5">
+            <ListSkeleton rows={3} />
           </div>
         ) : (
           <div className="space-y-4">
@@ -188,7 +241,7 @@ export default function QuizView({ recommendedDifficulty, quizHistory, onRefresh
                 <button
                   onClick={handleSubmit}
                   disabled={answeredCount < questions.length}
-                  className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white text-sm font-semibold shadow-lg shadow-indigo-500/25 cursor-pointer"
+                  className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
                 >
                   <Sparkles className="w-4 h-4" />
                   Submit Quiz ({answeredCount}/{questions.length} answered)

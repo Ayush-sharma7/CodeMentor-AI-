@@ -108,8 +108,19 @@ export const api = {
   runCode: (payload) =>
     request('/playground/run', { method: 'POST', body: JSON.stringify(payload) }),
   quiz: (difficulty) => request(`/quiz?difficulty=${encodeURIComponent(difficulty)}`),
+  generateQuiz: (payload) =>
+    request('/quiz/generate', { method: 'POST', body: JSON.stringify(payload) }),
   submitQuiz: (payload) =>
     request('/quiz/submit', { method: 'POST', body: JSON.stringify(payload) }),
+  roadmap: (level = 'Beginner') =>
+    request(`/roadmap?level=${encodeURIComponent(level)}`),
+  interview: {
+    start: (payload) =>
+      request('/interview/start', { method: 'POST', body: JSON.stringify(payload) }),
+    evaluate: (payload) =>
+      request('/interview/evaluate', { method: 'POST', body: JSON.stringify(payload) }),
+    history: (limit = 12) => request(`/interview/history?limit=${limit}`),
+  },
   knowledge: () => request('/knowledge'),
   addKnowledge: (filename, content) =>
     request('/knowledge', { method: 'POST', body: JSON.stringify({ filename, content }) }),

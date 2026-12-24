@@ -129,6 +129,21 @@ class LocalDatabase:
                     provider TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS interview_sessions (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    topic TEXT NOT NULL,
+                    difficulty TEXT NOT NULL,
+                    question TEXT NOT NULL,
+                    hint TEXT DEFAULT '',
+                    user_answer TEXT DEFAULT '',
+                    score INTEGER,
+                    verdict TEXT DEFAULT '',
+                    feedback TEXT DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    evaluated_at TEXT
+                );
                 """
             )
             # Safe migration for existing SQLite databases created before auth fields
@@ -209,11 +224,12 @@ class LocalDatabase:
             starter_progress = {
                 "Arrays": (5, 4, 85.0, 82.0),
                 "Strings": (4, 3, 78.0, 74.0),
-                "HashMap": (4, 3, 80.0, 76.0),
-                "Two Pointers": (3, 2, 70.0, 64.0),
-                "Sliding Window": (3, 1, 55.0, 42.0),
+                "Searching": (3, 2, 75.0, 70.0),
+                "Sorting": (2, 1, 65.0, 56.0),
+                "Recursion": (2, 1, 58.0, 48.0),
                 "Linked Lists": (2, 1, 60.0, 48.0),
-                "Stack and Queue": (2, 2, 80.0, 71.0),
+                "Stacks": (2, 2, 80.0, 71.0),
+                "Queues": (2, 1, 65.0, 54.0),
                 "Trees": (2, 1, 50.0, 38.0),
                 "Graphs": (1, 0, 40.0, 22.0),
                 "Dynamic Programming": (2, 0, 35.0, 24.0),
@@ -402,10 +418,77 @@ class LocalDatabase:
         if user_id == "demo-student":
             raise ValueError("The built-in demo account cannot be deleted.")
         with self._connect() as conn:
-            for tbl in ("submissions", "learning_progress", "quiz_results", "ai_history"):
+            for tbl in ("submissions", "learning_progress", "quiz_results", "ai_history", "interview_sessions"):
                 conn.execute(f"DELETE FROM {tbl} WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
             conn.commit()
+
+    def create_interview_session(
+        self,
+        user_id: str,
+        topic: str,
+        difficulty: str,
+        question: str,
+        hint: str = "",
+    ) -> Dict[str, Any]:
+        sid = str(uuid.uuid4())
+        now = _now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO interview_sessions (id, user_id, topic, difficulty, question, hint, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (sid, user_id, topic, difficulty, question, hint, now),
+            )
+        return {"id": sid, "topic": topic, "difficulty": difficulty, "question": question, "hint": hint, "created_at": now}
+
+    def save_interview_evaluation(
+        self,
+        session_id: str,
+        user_id: str,
+        user_answer: str,
+        score: int,
+        verdict: str,
+        feedback: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM interview_sessions WHERE id = ? AND user_id = ?",
+                (session_id, user_id),
+            ).fetchone()
+            if not row:
+                raise ValueError("Interview session not found.")
+            conn.execute(
+                """
+                UPDATE interview_sessions
+                SET user_answer = ?, score = ?, verdict = ?, feedback = ?, evaluated_at = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (user_answer[:4000], score, verdict, json.dumps(feedback), now, session_id, user_id),
+            )
+            self._touch_streak(conn, user_id, now_dt)
+        return {
+            "id": session_id,
+            "topic": row["topic"],
+            "difficulty": row["difficulty"],
+            "question": row["question"],
+            "score": score,
+            "verdict": verdict,
+            "feedback": feedback,
+            "evaluated_at": now,
+        }
+
+    def get_interview_history(self, limit: int = 12, user_id: str = "demo-student") -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, topic, difficulty, question, score, verdict, created_at, evaluated_at "
+                "FROM interview_sessions WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+                (user_id, limit),
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     def _touch_streak(self, conn: sqlite3.Connection, user_id: str, now_dt: datetime) -> None:
         row = conn.execute(

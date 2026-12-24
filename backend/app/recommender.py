@@ -123,3 +123,73 @@ class ProblemRecommender:
             "weaknesses": weaknesses,
             "topic_priorities": sorted(topic_scores, key=lambda x: x["priority_score"], reverse=True),
         }
+
+    def build_roadmap(
+        self,
+        progress_rows: List[Dict[str, Any]],
+        target_level: str = "Beginner",
+    ) -> Dict[str, Any]:
+        """Generate a personalized, prerequisite-ordered 11-topic Python DSA roadmap."""
+        mastery_map = {row["topic"]: float(row.get("mastery_score", 0.0)) for row in progress_rows}
+        solved_map = {row["topic"]: int(row.get("problems_solved", 0)) for row in progress_rows}
+
+        level_order = {"Beginner": 0, "Intermediate": 1, "Advanced": 2}
+        target_rank = level_order.get(target_level, 0)
+
+        items: List[Dict[str, Any]] = []
+        completed_count = 0
+        next_focus = None
+        total_hours = 0
+
+        for idx, topic in enumerate(DSA_TOPICS, start=1):
+            t_name = topic["name"]
+            mastery = round(mastery_map.get(t_name, 0.0), 1)
+            solved = solved_map.get(t_name, 0)
+            prereqs = topic.get("prerequisites", [])
+            prereqs_met = all(mastery_map.get(p, 0.0) >= 40.0 for p in prereqs)
+            est_hours = int(topic.get("est_hours", 4))
+            total_hours += est_hours
+
+            if mastery >= 70.0:
+                status = "completed"
+                completed_count += 1
+            elif prereqs_met or level_order.get(topic["level"], 0) <= target_rank:
+                status = "in_progress"
+                if next_focus is None:
+                    next_focus = t_name
+            else:
+                status = "upcoming"
+
+            is_weak = mastery < 45.0 and (prereqs_met or mastery > 0)
+            items.append(
+                {
+                    "order": idx,
+                    "topic": t_name,
+                    "level": topic["level"],
+                    "summary": topic["summary"],
+                    "prerequisites": prereqs,
+                    "est_hours": est_hours,
+                    "mastery_score": mastery,
+                    "problems_solved": solved,
+                    "status": status,
+                    "is_weak_area": is_weak,
+                    "recommended_next": t_name == next_focus,
+                }
+            )
+
+        if next_focus is None and items:
+            first_incomplete = next((it["topic"] for it in items if it["status"] != "completed"), items[0]["topic"])
+            next_focus = first_incomplete
+            for it in items:
+                it["recommended_next"] = it["topic"] == next_focus
+
+        return {
+            "target_level": target_level,
+            "completed_topics": completed_count,
+            "total_topics": len(items),
+            "overall_progress": round((completed_count / len(items)) * 100.0, 1) if items else 0.0,
+            "total_estimated_hours": total_hours,
+            "next_recommended_topic": next_focus,
+            "weak_areas": [it["topic"] for it in items if it["is_weak_area"]][:4],
+            "steps": items,
+        }

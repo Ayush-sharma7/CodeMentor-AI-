@@ -16,6 +16,8 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Search,
+  Briefcase,
+  Map,
 } from 'lucide-react'
 import { api, authStorage } from './api.js'
 import DashboardView from './components/DashboardView.jsx'
@@ -24,6 +26,8 @@ import DsaLearningView from './components/DsaLearningView.jsx'
 import PlaygroundView from './components/PlaygroundView.jsx'
 import QuizView from './components/QuizView.jsx'
 import AnalyticsView from './components/AnalyticsView.jsx'
+import InterviewView from './components/InterviewView.jsx'
+import RoadmapView from './components/RoadmapView.jsx'
 import ProfileMenu from './components/ProfileMenu.jsx'
 import AuthModal from './components/AuthModal.jsx'
 import ProfileModal from './components/ProfileModal.jsx'
@@ -36,6 +40,8 @@ const NAV_ITEMS = [
   { id: 'dsa', label: 'DSA Learning', icon: BookOpen },
   { id: 'playground', label: 'Playground', icon: TerminalSquare },
   { id: 'quiz', label: 'AI Quiz', icon: HelpCircle },
+  { id: 'interview', label: 'Interview Prep', icon: Briefcase },
+  { id: 'roadmap', label: 'Roadmap', icon: Map },
   { id: 'analytics', label: 'Analytics', icon: BarChart3 },
 ]
 
@@ -68,6 +74,7 @@ export default function App() {
   const [playgroundCode, setPlaygroundCode] = useState('')
   const [playgroundProblemId, setPlaygroundProblemId] = useState('')
   const [dsaProblemId, setDsaProblemId] = useState('')
+  const [quizTopic, setQuizTopic] = useState('Mixed')
 
   useEffect(() => {
     const html = document.documentElement
@@ -386,8 +393,22 @@ export default function App() {
             {tab === 'quiz' && (
               <QuizView
                 recommendedDifficulty={dashboard?.recommendation?.adaptive_quiz_difficulty}
+                initialTopic={quizTopic}
                 quizHistory={dashboard?.quiz_results}
                 onRefreshDashboard={refreshDashboard}
+              />
+            )}
+            {tab === 'interview' && (
+              <InterviewView onRefreshDashboard={refreshDashboard} />
+            )}
+            {tab === 'roadmap' && (
+              <RoadmapView
+                userSkillLevel={authUser?.skill_level || dashboard?.user?.skill_level}
+                onPracticeTopic={() => setTab('dsa')}
+                onQuizTopic={(t) => {
+                  setQuizTopic(t)
+                  setTab('quiz')
+                }}
               />
             )}
             {tab === 'analytics' && (
