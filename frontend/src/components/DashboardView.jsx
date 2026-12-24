@@ -9,6 +9,7 @@ import {
   BrainCircuit,
   Code2,
 } from 'lucide-react'
+import { DashboardSkeleton } from './Skeleton.jsx'
 
 const statusStyles = {
   Passed: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
@@ -19,11 +20,7 @@ const statusStyles = {
 
 export default function DashboardView({ data, onNavigate, onOpenProblem }) {
   if (!data) {
-    return (
-      <div className="glass-card rounded-2xl p-8 text-center text-slate-400">
-        Loading your learning dashboard...
-      </div>
-    )
+    return <DashboardSkeleton />
   }
 
   const { user, stats, progress, recent_submissions, recommendation, ai_history } = data

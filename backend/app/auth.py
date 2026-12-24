@@ -4,13 +4,26 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import time
 from typing import Any, Dict, Optional
 
+logger = logging.getLogger("codementor.auth")
+
 TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7  # 7 days
-_AUTH_SECRET = os.getenv("AUTH_SECRET", "codementor-ai-hackathon-dev-secret-change-in-prod").encode("utf-8")
+_raw_secret = os.getenv("AUTH_SECRET", "").strip()
+if not _raw_secret:
+    if os.getenv("VERCEL") or os.getenv("ENV", "").lower() == "production":
+        logger.warning(
+            "AUTH_SECRET is not set in production; using ephemeral process secret. "
+            "Set AUTH_SECRET in environment variables for stable sessions."
+        )
+        _raw_secret = secrets.token_hex(32)
+    else:
+        _raw_secret = "codementor-ai-local-dev-only-secret"
+_AUTH_SECRET = _raw_secret.encode("utf-8")
 
 
 def hash_password(password: str, salt: str | None = None) -> str:

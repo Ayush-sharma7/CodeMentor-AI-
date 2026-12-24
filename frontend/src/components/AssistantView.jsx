@@ -7,6 +7,7 @@ import {
   FileCode2,
   TestTube2,
   BookOpen,
+  ClipboardCheck,
   ChevronRight,
   CheckCircle2,
   AlertTriangle,
@@ -16,30 +17,68 @@ import {
   Cpu,
   Copy,
   Check,
+  Download,
+  Trash2,
+  RotateCcw,
   MessageSquare,
   Send,
+  ShieldAlert,
 } from 'lucide-react'
 import { api } from '../api.js'
 
+const DEFAULT_PYTHON_SNIPPET = `def binary_search(nums, target):
+    left, right = 0, len(nums) - 1
+    while left <= right:
+        mid = (left + right) // 2
+        if nums[mid] == target:
+            return mid
+        elif nums[mid] < target:
+            left = mid
+        else:
+            right = mid
+    return -1
+
+print(binary_search([1, 3, 5, 7, 9], 8))
+`
+
 const MODES = [
-  { id: 'explain', label: 'Explain Code', icon: BookOpen, color: 'indigo' },
-  { id: 'debug', label: 'Debug Code', icon: Bug, color: 'rose' },
-  { id: 'optimize', label: 'Optimize Code', icon: Zap, color: 'amber' },
-  { id: 'testcases', label: 'Generate Test Cases', icon: TestTube2, color: 'cyan' },
-  { id: 'generate', label: 'Generate Code', icon: FileCode2, color: 'emerald' },
+  { id: 'explain', label: 'Explain', icon: BookOpen },
+  { id: 'debug', label: 'Debug', icon: Bug },
+  { id: 'optimize', label: 'Optimize', icon: Zap },
+  { id: 'review', label: 'Code Review', icon: ClipboardCheck },
+  { id: 'testcases', label: 'Test Cases', icon: TestTube2 },
+  { id: 'generate', label: 'Generate', icon: FileCode2 },
 ]
 
-export default function AssistantView({ initialCode, initialMode, initialError, onOpenInPlayground, onRefreshDashboard }) {
+const LEVELS = ['beginner', 'intermediate', 'advanced']
+
+function downloadPythonFile(content, filename = 'codementor_snippet.py') {
+  const blob = new Blob([content], { type: 'text/x-python;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+export default function AssistantView({
+  initialCode,
+  initialMode,
+  initialError,
+  theme = 'dark',
+  onOpenInPlayground,
+  onRefreshDashboard,
+}) {
   const [presets, setPresets] = useState([])
-  const [language, setLanguage] = useState('python')
   const [mode, setMode] = useState(initialMode || 'debug')
+  const [level, setLevel] = useState('beginner')
   const [errorContext, setErrorContext] = useState(initialError || '')
-  const [code, setCode] = useState(
-    initialCode ||
-      `def binary_search(nums, target):\n    left, right = 0, len(nums) - 1\n    while left <= right:\n        mid = (left + right) // 2\n        if nums[mid] == target:\n            return mid\n        elif nums[mid] < target:\n            left = mid\n        else:\n            right = mid\n    return -1\n\nprint(binary_search([1, 3, 5, 7, 9], 8))\n`
-  )
+  const [code, setCode] = useState(initialCode || DEFAULT_PYTHON_SNIPPET)
   const [prompt, setPrompt] = useState('Write a Python function to check if a string is a palindrome using two pointers')
   const [loading, setLoading] = useState(false)
+  const [streamText, setStreamText] = useState('')
+  const [streamStep, setStreamStep] = useState('')
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
   const [revealedHints, setRevealedHints] = useState(1)
@@ -52,6 +91,70 @@ export default function AssistantView({ initialCode, initialMode, initialError, 
   const [chatInput, setChatInput] = useState('')
   const [chatMessages, setChatMessages] = useState([])
   const [chatLoading, setChatLoading] = useState(false)
+
+  useEffect(() => {
+    api.presets().then((r) => setPresets(r.presets || [])).catch(() => {})
+    api.knowledge().then((r) => setKbDocs(r.documents || [])).catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    if (initialCode) setCode(initialCode)
+  }, [initialCode])
+
+  useEffect(() => {
+    if (initialMode) setMode(initialMode)
+  }, [initialMode])
+
+  useEffect(() => {
+    setErrorContext(initialError || '')
+  }, [initialError])
+
+  const handleAnalyze = async (overrideMode) => {
+    const activeMode = overrideMode || mode
+    setMode(activeMode)
+    setLoading(true)
+    setError('')
+    setStreamText('')
+    setStreamStep('Connecting to AI mentor...')
+    setRevealedHints(1)
+    try {
+      const payload = {
+        mode: activeMode,
+        code: activeMode === 'generate' ? '' : code,
+        prompt: activeMode === 'generate' ? prompt : '',
+        language: 'python',
+        error_output: activeMode === 'debug' ? errorContext : '',
+        level,
+      }
+      const finalRes = await api.assistantStream(payload, (evt) => {
+        if (evt.type === 'status') setStreamStep(evt.step)
+        else if (evt.type === 'trace') setStreamStep(`Running: ${evt.trace.step}`)
+        else if (evt.type === 'delta') setStreamText((prev) => prev + evt.text)
+        else if (evt.type === 'done' && evt.result) setResult(evt.result)
+      })
+      if (finalRes) setResult(finalRes)
+      onRefreshDashboard?.()
+    } catch (e) {
+      setError(e.message || 'Failed to reach AI backend.')
+    } finally {
+      setLoading(false)
+      setStreamStep('')
+    }
+  }
+
+  const handleUploadKb = async (e) => {
+    e.preventDefault()
+    if (!kbTitle.trim() || !kbContent.trim()) return
+    try {
+      const res = await api.addKnowledge(kbTitle, kbContent)
+      setKbDocs(res.documents || [])
+      setKbMsg(`Indexed "${res.source}" — ${res.total_chunks} total RAG chunks ready!`)
+      setKbTitle('')
+      setKbContent('')
+    } catch (err) {
+      setKbMsg(err.message)
+    }
+  }
 
   const copyImproved = async () => {
     if (!result?.improved_code) return
@@ -76,7 +179,7 @@ export default function AssistantView({ initialCode, initialMode, initialError, 
       const res = await api.chat({
         question: q,
         code: mode === 'generate' ? result?.improved_code || '' : code,
-        language,
+        language: 'python',
         history: nextHistory,
       })
       setChatMessages([...nextHistory, { role: 'assistant', content: res.reply }])
@@ -87,71 +190,11 @@ export default function AssistantView({ initialCode, initialMode, initialError, 
     }
   }
 
-  useEffect(() => {
-    api.presets().then((r) => setPresets(r.presets || [])).catch(() => {})
-    api.knowledge().then((r) => setKbDocs(r.documents || [])).catch(() => {})
-  }, [])
-
-  useEffect(() => {
-    if (initialCode) setCode(initialCode)
-  }, [initialCode])
-
-  useEffect(() => {
-    if (initialMode) setMode(initialMode)
-  }, [initialMode])
-
-  useEffect(() => {
-    setErrorContext(initialError || '')
-  }, [initialError])
-
-  const handleAnalyze = async (overrideMode) => {
-    const activeMode = overrideMode || mode
-    setMode(activeMode)
-    setLoading(true)
-    setError('')
-    setRevealedHints(1)
-    try {
-      const res = await api.assistant({
-        mode: activeMode,
-        code: activeMode === 'generate' ? '' : code,
-        prompt: activeMode === 'generate' ? prompt : '',
-        language,
-        error_output: activeMode === 'debug' ? errorContext : '',
-      })
-      setResult(res)
-      onRefreshDashboard?.()
-    } catch (e) {
-      setError(e.message || 'Failed to reach AI backend.')
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  const handleUploadKb = async (e) => {
-    e.preventDefault()
-    if (!kbTitle.trim() || !kbContent.trim()) return
-    try {
-      const res = await api.addKnowledge(kbTitle, kbContent)
-      setKbDocs(res.documents || [])
-      setKbMsg(`Indexed "${res.source}" — ${res.total_chunks} total RAG chunks ready!`)
-      setKbTitle('')
-      setKbContent('')
-    } catch (err) {
-      setKbMsg(err.message)
-    }
-  }
-
-  const applyImproved = () => {
-    if (result?.improved_code) {
-      setCode(result.improved_code)
-    }
-  }
-
   return (
     <div className="space-y-4">
-      {/* Mode Action Bar */}
+      {/* Mode + Level Toolbar */}
       <div className="glass-card rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-1.5">
           {MODES.map((m) => {
             const Icon = m.icon
             const active = mode === m.id
@@ -160,9 +203,9 @@ export default function AssistantView({ initialCode, initialMode, initialError, 
                 key={m.id}
                 onClick={() => handleAnalyze(m.id)}
                 disabled={loading}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border transition cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition cursor-pointer ${
                   active
-                    ? 'bg-indigo-500/20 text-indigo-200 border-indigo-400/50 shadow-sm'
+                    ? 'bg-indigo-500/20 text-indigo-200 border-indigo-400/50'
                     : 'bg-slate-900/70 text-slate-300 border-slate-700/70 hover:bg-slate-800'
                 }`}
               >
@@ -173,24 +216,31 @@ export default function AssistantView({ initialCode, initialMode, initialError, 
           })}
         </div>
 
-        <div className="flex items-center gap-2">
-          <select
-            value={language}
-            onChange={(e) => setLanguage(e.target.value)}
-            className="bg-slate-900 border border-slate-700 text-xs text-slate-200 rounded-lg px-2.5 py-2 outline-none"
-          >
-            <option value="python">Python</option>
-            <option value="javascript">JavaScript</option>
-            <option value="cpp">C++</option>
-            <option value="java">Java</option>
-          </select>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl p-0.5 bg-slate-900 border border-slate-700">
+            {LEVELS.map((lvl) => (
+              <button
+                key={lvl}
+                onClick={() => setLevel(lvl)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium capitalize transition cursor-pointer ${
+                  level === lvl ? 'bg-indigo-500 text-white' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {lvl}
+              </button>
+            ))}
+          </div>
+
+          <span className="text-[11px] font-semibold px-2.5 py-1.5 rounded-lg bg-emerald-500/10 text-emerald-300 border border-emerald-500/25">
+            Python 3
+          </span>
 
           <button
             onClick={() => setKbOpen((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-cyan-500/10 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/20 transition cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-cyan-500/10 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/20 transition cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" />
-            RAG Docs ({kbDocs.length})
+            RAG ({kbDocs.length})
           </button>
         </div>
       </div>
@@ -200,15 +250,15 @@ export default function AssistantView({ initialCode, initialMode, initialError, 
         <div className="glass-card rounded-2xl p-4 border-cyan-500/30">
           <div className="flex flex-col md:flex-row gap-4">
             <div className="flex-1">
-              <h4 className="text-sm font-semibold text-white mb-1">Add Custom Notes to Live RAG Knowledge Base</h4>
+              <h4 className="text-sm font-semibold text-white mb-1">Add Custom Python Notes to RAG</h4>
               <p className="text-xs text-slate-400 mb-3">
-                Upload lecture notes or debugging checklists — the TF-IDF RAG engine re-indexes immediately.
+                Upload study notes or debugging checklists — indexed immediately by the TF-IDF RAG engine.
               </p>
               <form onSubmit={handleUploadKb} className="space-y-2">
                 <input
                   value={kbTitle}
                   onChange={(e) => setKbTitle(e.target.value)}
-                  placeholder="Note title (e.g., graph_exam_notes)"
+                  placeholder="Note title (e.g., sorting_notes)"
                   className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-400"
                 />
                 <textarea
@@ -230,7 +280,7 @@ export default function AssistantView({ initialCode, initialMode, initialError, 
               </form>
             </div>
             <div className="md:w-64">
-              <p className="text-xs font-semibold text-slate-300 mb-2">Indexed Markdown Guides</p>
+              <p className="text-xs font-semibold text-slate-300 mb-2">Indexed Guides</p>
               <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
                 {kbDocs.map((d) => (
                   <div key={d.name} className="flex justify-between text-xs bg-slate-900/80 border border-slate-800 rounded-lg px-2.5 py-1.5">
@@ -244,62 +294,82 @@ export default function AssistantView({ initialCode, initialMode, initialError, 
         </div>
       )}
 
-      {/* Main Split View: Editor | AI Mentor Insights */}
+      {/* Main Split Workspace: Editor | Mentor */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-        {/* Left Pane: Code / Prompt Input */}
+        {/* Left Pane: Python Editor / Prompt */}
         <div className="glass-card rounded-2xl overflow-hidden flex flex-col">
           <div className="px-4 py-2.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-900/70">
             <span className="text-xs font-semibold text-slate-200">
-              {mode === 'generate' ? 'Natural Language Prompt' : 'Source Code Input'}
+              {mode === 'generate' ? 'Natural Language Prompt' : 'Python Code Editor'}
             </span>
-            {mode !== 'generate' && presets.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {presets.map((p) => (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {mode !== 'generate' && presets.map((p) => (
+                <button
+                  key={p.id}
+                  onClick={() => {
+                    setCode(p.code)
+                    setMode(p.mode)
+                  }}
+                  className="text-[11px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
+                >
+                  {p.title.split('(')[0].trim()}
+                </button>
+              ))}
+              {mode !== 'generate' && (
+                <>
                   <button
-                    key={p.id}
-                    onClick={() => {
-                      setCode(p.code)
-                      setLanguage(p.language)
-                      setMode(p.mode)
-                    }}
-                    className="text-[11px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
+                    onClick={() => downloadPythonFile(code, 'codementor_workspace.py')}
+                    className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
+                    title="Download .py"
                   >
-                    {p.title.split('(')[0].trim()}
+                    <Download className="w-3.5 h-3.5" />
                   </button>
-                ))}
-              </div>
-            )}
+                  <button
+                    onClick={() => setCode(DEFAULT_PYTHON_SNIPPET)}
+                    className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
+                    title="Reset preset"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    onClick={() => setCode('')}
+                    className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-rose-300 border border-slate-700 cursor-pointer"
+                    title="Clear editor"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )}
+            </div>
           </div>
 
           {mode === 'generate' ? (
-            <div className="p-4 flex-1 flex flex-col gap-3">
+            <div className="p-4 flex-1 flex flex-col gap-3 min-h-[440px]">
               <textarea
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 rows={8}
-                placeholder="Describe the algorithm or function you want to generate..."
+                placeholder="Describe the Python function or algorithm you want to build..."
                 className="w-full flex-1 bg-slate-900 border border-slate-700 rounded-xl p-3 text-sm text-slate-100 outline-none focus:border-indigo-400 resize-none"
               />
               <div className="flex flex-wrap gap-1.5">
-                {['Binary search in sorted array', 'Palindrome using two pointers', 'Fibonacci with DP', 'Check prime number', 'Two Sum with HashMap'].map(
-                  (idea) => (
-                    <button
-                      key={idea}
-                      onClick={() => setPrompt(idea)}
-                      className="text-xs px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
-                    >
-                      {idea}
-                    </button>
-                  )
-                )}
+                {['Binary search in sorted array', 'Palindrome using two pointers', 'Fibonacci with DP', 'Check prime number', 'Two Sum with HashMap'].map((idea) => (
+                  <button
+                    key={idea}
+                    onClick={() => setPrompt(idea)}
+                    className="text-xs px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                  >
+                    {idea}
+                  </button>
+                ))}
               </div>
             </div>
           ) : (
             <div className="h-[440px]">
               <Editor
                 height="100%"
-                language={language === 'cpp' ? 'cpp' : language}
-                theme="vs-dark"
+                language="python"
+                theme={theme === 'light' ? 'light' : 'vs-dark'}
                 value={code}
                 onChange={(v) => setCode(v || '')}
                 options={{
@@ -333,16 +403,16 @@ export default function AssistantView({ initialCode, initialMode, initialError, 
             <button
               onClick={() => handleAnalyze(mode)}
               disabled={loading}
-              className="inline-flex items-center gap-2 px-5 py-2 rounded-xl text-xs font-semibold bg-indigo-500 hover:bg-indigo-400 disabled:opacity-60 text-white shadow-lg shadow-indigo-500/20 cursor-pointer"
+              className="inline-flex items-center gap-2 px-5 py-2 rounded-xl text-xs font-semibold bg-indigo-500 hover:bg-indigo-400 disabled:opacity-60 text-white cursor-pointer"
             >
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-              Run AI Mentor ({mode})
+              Run Mentor ({mode})
             </button>
           </div>
         </div>
 
-        {/* Right Pane: Structured AI + RAG + Agent Trace */}
-        <div className="glass-card rounded-2xl p-5 overflow-y-auto max-h-[560px] space-y-4">
+        {/* Right Pane: Structured 7-Step AI Mentor */}
+        <div className="glass-card rounded-2xl p-5 overflow-y-auto max-h-[580px] space-y-4">
           {error && (
             <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 text-xs">
               {error}
@@ -354,31 +424,55 @@ export default function AssistantView({ initialCode, initialMode, initialError, 
               <div className="w-12 h-12 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center mb-3">
                 <Sparkles className="w-6 h-6 text-indigo-300" />
               </div>
-              <h3 className="text-base font-semibold text-white">Pick a Mode & Click Run AI Mentor</h3>
+              <h3 className="text-base font-semibold text-white">Python AI Coding Mentor</h3>
               <p className="text-xs text-slate-400 mt-1.5 max-w-sm">
-                CodeMentor AI runs a 4-step pipeline: NLP Intent → AST Static Analysis → Knowledge Base RAG → Socratic Mentor Hints.
+                Choose a mode and explanation level above. Every response follows a structured 7-step flow grounded in AST analysis and RAG guides.
               </p>
             </div>
           )}
 
           {loading && (
-            <div className="py-20 text-center space-y-3">
-              <Loader2 className="w-8 h-8 animate-spin text-indigo-400 mx-auto" />
-              <p className="text-sm text-slate-300">Running AST Analyzer, RAG Retrieval & Mentor Agent...</p>
+            <div className="py-12 px-4 space-y-4">
+              <div className="flex items-center gap-2.5 text-sm text-indigo-300">
+                <Loader2 className="w-5 h-5 animate-spin" />
+                <span>{streamStep || 'Thinking...'}</span>
+              </div>
+              {streamText && (
+                <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-200 leading-relaxed">
+                  {streamText.replace(/\*\*/g, '')}
+                </div>
+              )}
+              <div className="space-y-2">
+                <div className="skeleton h-10 w-full" />
+                <div className="skeleton h-10 w-5/6" />
+              </div>
             </div>
           )}
 
           {result && !loading && (
             <>
-              {/* Header Badges */}
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold uppercase tracking-wider text-indigo-300">
-                  {result.mode} Analysis
-                </span>
-                <span className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300">
-                  <Cpu className="w-3 h-3 text-cyan-300" />
-                  {result.provider === 'gemini' ? 'Gemini Live LLM' : 'Smart AIML Engine'}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-indigo-300">
+                    {result.mode} • {result.level || level}
+                  </span>
+                  {result.verification_status === 'generated' && (
+                    <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                      <ShieldAlert className="w-3 h-3" /> Generated (untested)
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {result.usage && (
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700">
+                      ~{result.usage.total_tokens} tok
+                    </span>
+                  )}
+                  <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300">
+                    <Cpu className="w-3 h-3 text-cyan-300" />
+                    {result.provider === 'gemini' ? 'Gemini Live' : 'Smart AIML'}
+                  </span>
+                </div>
               </div>
 
               {/* Summary */}
@@ -398,12 +492,32 @@ export default function AssistantView({ initialCode, initialMode, initialError, 
                 )}
               </div>
 
+              {/* 7-Step Tutor Workflow */}
+              {result.tutor_steps?.length > 0 && (
+                <details className="rounded-xl bg-slate-900/60 border border-slate-800 p-3" open={mode === 'explain' || mode === 'review'}>
+                  <summary className="text-xs font-semibold uppercase tracking-wider text-slate-300 cursor-pointer">
+                    7-Step Mentor Breakdown
+                  </summary>
+                  <div className="mt-2.5 space-y-1.5">
+                    {result.tutor_steps.map((st) => (
+                      <div key={st.id} className="text-xs flex gap-2">
+                        <span className="text-indigo-300 font-semibold shrink-0">{st.id}.</span>
+                        <div>
+                          <span className="font-medium text-slate-200">{st.title}: </span>
+                          <span className="text-slate-400">{st.content}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              )}
+
               {/* Progressive Hint Ladder */}
               {result.hints?.length > 0 && (
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                      Progressive Hint Ladder (Socratic)
+                      Progressive Hints
                     </h4>
                     {revealedHints < result.hints.length && (
                       <button
@@ -428,11 +542,11 @@ export default function AssistantView({ initialCode, initialMode, initialError, 
                 </div>
               )}
 
-              {/* Static Findings */}
+              {/* AST Findings */}
               {result.analysis?.findings?.length > 0 && (
                 <div>
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
-                    AST Static Code Findings ({result.analysis.findings.length})
+                    AST Static Findings ({result.analysis.findings.length})
                   </h4>
                   <div className="space-y-2">
                     {result.analysis.findings.map((f, i) => (
@@ -449,7 +563,7 @@ export default function AssistantView({ initialCode, initialMode, initialError, 
                 </div>
               )}
 
-              {/* Line-by-Line Explanation */}
+              {/* Line-by-Line */}
               {result.mode === 'explain' && result.analysis?.line_explanations?.length > 0 && (
                 <div>
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
@@ -468,7 +582,7 @@ export default function AssistantView({ initialCode, initialMode, initialError, 
                 </div>
               )}
 
-              {/* Generated Test Cases */}
+              {/* Test Cases */}
               {result.mode === 'testcases' && result.test_cases?.length > 0 && (
                 <div>
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
@@ -486,34 +600,40 @@ export default function AssistantView({ initialCode, initialMode, initialError, 
                 </div>
               )}
 
-              {/* Suggested Fixed / Optimized / Generated Code */}
+              {/* Suggested Code */}
               {result.improved_code && (
                 <div>
-                  <div className="flex items-center justify-between mb-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                     <h4 className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
-                      {result.mode === 'generate' ? 'Generated Code' : 'Suggested Improved Code'}
+                      {result.mode === 'generate' ? 'Generated Python Code' : 'Suggested Improved Code'}
                     </h4>
-                    <div className="flex gap-2">
+                    <div className="flex gap-1.5">
                       <button
                         onClick={copyImproved}
-                        className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700 cursor-pointer"
+                        className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-lg bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700 cursor-pointer"
                       >
                         {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
                         {copied ? 'Copied' : 'Copy'}
                       </button>
+                      <button
+                        onClick={() => downloadPythonFile(result.improved_code, 'codementor_suggested.py')}
+                        className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-lg bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700 cursor-pointer"
+                      >
+                        <Download className="w-3 h-3" /> .py
+                      </button>
                       {result.mode !== 'generate' && (
                         <button
-                          onClick={applyImproved}
-                          className="text-xs px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 cursor-pointer"
+                          onClick={() => setCode(result.improved_code)}
+                          className="text-xs px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 cursor-pointer"
                         >
-                          Apply to Editor
+                          Apply
                         </button>
                       )}
                       <button
                         onClick={() => onOpenInPlayground?.(result.improved_code)}
-                        className="text-xs px-2.5 py-1 rounded-lg bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 hover:bg-indigo-500/25 cursor-pointer"
+                        className="text-xs px-2 py-1 rounded-lg bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 hover:bg-indigo-500/25 cursor-pointer"
                       >
-                        Run in Playground
+                        Verify in Playground
                       </button>
                     </div>
                   </div>
@@ -527,7 +647,7 @@ export default function AssistantView({ initialCode, initialMode, initialError, 
               {result.rag_sources?.length > 0 && (
                 <div>
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
-                    RAG Retrieved Knowledge Sources
+                    RAG Retrieved Sources
                   </h4>
                   <div className="space-y-1.5">
                     {result.rag_sources.map((s) => (
@@ -547,7 +667,7 @@ export default function AssistantView({ initialCode, initialMode, initialError, 
               {result.agent_trace?.length > 0 && (
                 <div className="pt-2 border-t border-slate-800">
                   <h4 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-2">
-                    Multi-Step Agent Pipeline Trace
+                    Agent Pipeline Trace
                   </h4>
                   <div className="space-y-1.5">
                     {result.agent_trace.map((t, i) => (
@@ -568,7 +688,7 @@ export default function AssistantView({ initialCode, initialMode, initialError, 
               <div className="pt-3 border-t border-slate-800 space-y-2.5">
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
                   <MessageSquare className="w-3.5 h-3.5" />
-                  Ask a Follow-Up Question (Socratic Chat)
+                  Follow-Up Socratic Q&A
                 </h4>
                 {chatMessages.length > 0 && (
                   <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
@@ -590,14 +710,13 @@ export default function AssistantView({ initialCode, initialMode, initialError, 
                   <input
                     value={chatInput}
                     onChange={(e) => setChatInput(e.target.value)}
-                    placeholder="e.g., Why is this O(n^2)? What edge case breaks it?"
+                    placeholder="Ask a follow-up question about this code..."
                     className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none focus:border-indigo-400"
                   />
                   <button
                     type="submit"
                     disabled={chatLoading || !chatInput.trim()}
                     className="px-3 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white cursor-pointer"
-                    title="Send question"
                   >
                     {chatLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
                   </button>

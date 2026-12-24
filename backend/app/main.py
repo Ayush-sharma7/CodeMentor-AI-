@@ -6,6 +6,8 @@ from typing import Any, Dict, List, Optional
 from fastapi import FastAPI, Header, HTTPException, Query
 # pyrefly: ignore[missing-import]
 from fastapi.middleware.cors import CORSMiddleware
+# pyrefly: ignore[missing-import]
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .ai_engine import AIMentorEngine
@@ -13,18 +15,23 @@ from .analyzer import analyze_code
 from .auth import create_token, verify_token
 from .config import (
     AI_PROVIDER,
+    AUTH_SECRET_CONFIGURED,
     DB_PROVIDER,
     FRONTEND_ORIGIN_REGEX,
     FRONTEND_ORIGINS,
     KNOWLEDGE_BASE_DIR,
+    MAX_CODE_CHARS,
+    MAX_PROMPT_CHARS,
     SANDBOX_MODE,
+    SUPABASE_CONFIGURED,
+    SUPPORTED_LANGUAGES,
     WRITABLE_KB_DIR,
 )
 from .db import LocalDatabase
 from .dsa_data import DEMO_SNIPPETS, DSA_TOPICS, QUIZ_BANK
 from .rag import LocalRAGEngine
 from .recommender import ProblemRecommender
-from .sandbox import execute_python, run_test_cases
+from .sandbox import execute_python, get_sandbox_info, run_test_cases
 
 app = FastAPI(
     title="CodeMentor AI API",
@@ -50,16 +57,17 @@ ai_engine = AIMentorEngine(rag)
 
 # ── Request Models ──────────────────────────────────────────────────────────
 class AssistantRequest(BaseModel):
-    mode: str = Field(..., pattern="^(explain|debug|optimize|generate|testcases|mentor)$")
-    code: str = ""
-    prompt: str = ""
+    mode: str = Field(..., pattern="^(explain|debug|optimize|review|generate|testcases|mentor)$")
+    code: str = Field("", max_length=MAX_CODE_CHARS)
+    prompt: str = Field("", max_length=MAX_PROMPT_CHARS)
     language: str = "python"
     error_output: str = ""
+    level: str = Field("beginner", pattern="^(beginner|intermediate|advanced)$")
 
 
 class ExecuteRequest(BaseModel):
-    code: str
-    stdin: str = ""
+    code: str = Field(..., max_length=MAX_CODE_CHARS)
+    stdin: str = Field("", max_length=4000)
     problem_id: Optional[str] = None
     language: str = "python"
 
@@ -210,12 +218,18 @@ def delete_account(authorization: Optional[str] = Header(default=None)) -> Dict[
 # ── Health & Meta ───────────────────────────────────────────────────────────
 @app.get("/api/health")
 def health() -> Dict[str, Any]:
+    sb = get_sandbox_info()
     return {
         "status": "ok",
         "service": "CodeMentor AI",
+        "language_support": SUPPORTED_LANGUAGES,
         "ai_provider": AI_PROVIDER,
         "db_provider": DB_PROVIDER,
-        "sandbox_mode": SANDBOX_MODE,
+        "supabase_configured": SUPABASE_CONFIGURED,
+        "auth_secret_configured": AUTH_SECRET_CONFIGURED,
+        "sandbox_mode": sb["mode"],
+        "sandbox_isolated": sb["is_hard_isolated"],
+        "sandbox_note": sb["isolation_note"],
         "rag_documents": len(rag.list_documents()),
         "rag_chunks": len(rag.chunks),
     }
@@ -249,13 +263,14 @@ def run_assistant(
         mode=req.mode,
         code=req.code,
         prompt=req.prompt,
-        language=req.language,
+        language="python",
         error_output=req.error_output,
+        level=req.level,
     )
     db.record_ai_history(
         mode=req.mode,
         prompt_or_code=req.prompt if req.mode == "generate" else req.code,
-        language=req.language,
+        language="python",
         response={
             "summary": result.get("summary", ""),
             "hints": result.get("hints", []),
@@ -268,6 +283,50 @@ def run_assistant(
         user_id=user_id,
     )
     return result
+
+
+@app.post("/api/assistant/stream")
+def stream_assistant(
+    req: AssistantRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> StreamingResponse:
+    user_id = _get_optional_user_id(authorization)
+
+    def event_gen():
+        final_result = None
+        for event in ai_engine.stream_run(
+            mode=req.mode,
+            code=req.code,
+            prompt=req.prompt,
+            language="python",
+            error_output=req.error_output,
+            level=req.level,
+        ):
+            if '"type": "done"' in event:
+                try:
+                    import json as _json
+                    final_result = _json.loads(event.removeprefix("data: ").strip()).get("result")
+                except Exception:
+                    pass
+            yield event
+        if final_result:
+            db.record_ai_history(
+                mode=req.mode,
+                prompt_or_code=req.prompt if req.mode == "generate" else req.code,
+                language="python",
+                response={
+                    "summary": final_result.get("summary", ""),
+                    "hints": final_result.get("hints", []),
+                },
+                rag_sources=[
+                    {"source": s["source"], "title": s["title"], "score": s["score"]}
+                    for s in final_result.get("rag_sources", [])
+                ],
+                provider=final_result.get("provider", "demo"),
+                user_id=user_id,
+            )
+
+    return StreamingResponse(event_gen(), media_type="text/event-stream")
 
 
 @app.post("/api/analyze")

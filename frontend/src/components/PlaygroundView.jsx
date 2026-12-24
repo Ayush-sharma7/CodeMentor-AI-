@@ -6,42 +6,49 @@ import {
   XCircle,
   Loader2,
   ShieldCheck,
+  ShieldAlert,
   Sparkles,
   RotateCcw,
   Copy,
   Check,
+  Download,
+  Trash2,
+  Terminal,
 } from 'lucide-react'
 import { api } from '../api.js'
 
-export default function PlaygroundView({ initialCode, initialProblemId, onAskAI, onRefreshDashboard }) {
+const DEFAULT_PLAYGROUND = `# Welcome to CodeMentor AI Python Sandbox!
+# Try custom input below or select a DSA problem to run automated test cases.
+
+def greet(name):
+    return f"Hello {name}, ready to master Python & DSA?"
+
+print(greet("Coder"))
+`
+
+export default function PlaygroundView({
+  initialCode,
+  initialProblemId,
+  theme = 'dark',
+  health,
+  onAskAI,
+  onRefreshDashboard,
+}) {
   const [problems, setProblems] = useState([])
   const [selectedProblemId, setSelectedProblemId] = useState(initialProblemId || '')
-  const [code, setCode] = useState(
-    initialCode ||
-      `# Welcome to CodeMentor AI Sandbox Playground!\n# Write any Python code or select a DSA problem above to run test cases.\n\ndef greet(name):\n    return f"Hello {name}, ready to master DSA?"\n\nprint(greet("Coder"))\n`
-  )
+  const [code, setCode] = useState(initialCode || DEFAULT_PLAYGROUND)
+  const [stdin, setStdin] = useState('')
+  const [showStdin, setShowStdin] = useState(false)
   const [running, setRunning] = useState(false)
   const [output, setOutput] = useState(null)
   const [copied, setCopied] = useState(false)
-
-  const copyCode = async () => {
-    try {
-      await navigator.clipboard.writeText(code)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1800)
-    } catch {
-      // ignore
-    }
-  }
 
   useEffect(() => {
     api.problems().then((r) => setProblems(r.problems || [])).catch(() => {})
   }, [])
 
   useEffect(() => {
-    if (initialProblemId) {
-      loadProblem(initialProblemId)
-    }
+    if (initialProblemId) loadProblem(initialProblemId)
   }, [initialProblemId])
 
   useEffect(() => {
@@ -60,29 +67,51 @@ export default function PlaygroundView({ initialCode, initialProblemId, onAskAI,
     if (res?.problem) setCode(res.problem.starter_code)
   }
 
+  const copyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(code)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1800)
+    } catch {
+      // ignore
+    }
+  }
+
+  const downloadCode = () => {
+    const blob = new Blob([code], { type: 'text/x-python;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = selectedProblemId ? `${selectedProblemId}.py` : 'playground.py'
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
   const handleRun = async () => {
     setRunning(true)
     try {
       const res = await api.runCode({
         code,
+        stdin: selectedProblemId ? '' : stdin,
         language: 'python',
         problem_id: selectedProblemId || null,
       })
       setOutput(res)
       if (selectedProblemId) onRefreshDashboard?.()
     } catch (e) {
-      setOutput({ status: 'Error', stderr: e.message, stdout: '', runtime_ms: 0 })
+      setOutput({ status: 'Error', stderr: e.message, error_summary: e.message, stdout: '', runtime_ms: 0 })
     } finally {
       setRunning(false)
     }
   }
 
   const activeProblem = problems.find((p) => p.id === selectedProblemId)
+  const isHardIsolated = !!health?.sandbox_isolated
 
   return (
     <div className="space-y-4">
       <div className="glass-card rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <select
             value={selectedProblemId}
             onChange={(e) => loadProblem(e.target.value)}
@@ -95,43 +124,76 @@ export default function PlaygroundView({ initialCode, initialProblemId, onAskAI,
               </option>
             ))}
           </select>
-          <span className="inline-flex items-center gap-1.5 text-[11px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1 rounded-full">
-            <ShieldCheck className="w-3.5 h-3.5" />
-            Isolated AST-Guarded Sandbox
+
+          <span
+            title={health?.sandbox_note || ''}
+            className={`inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-full border ${
+              isHardIsolated
+                ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/25'
+                : 'text-amber-300 bg-amber-500/10 border-amber-500/25'
+            }`}
+          >
+            {isHardIsolated ? <ShieldCheck className="w-3.5 h-3.5" /> : <ShieldAlert className="w-3.5 h-3.5" />}
+            {isHardIsolated ? `Isolated (${health?.sandbox_mode})` : 'Local Restricted Subprocess'}
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {!selectedProblemId && (
+            <button
+              onClick={() => setShowStdin((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-medium border cursor-pointer ${
+                showStdin
+                  ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                  : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+              }`}
+            >
+              <Terminal className="w-3.5 h-3.5" /> Stdin
+            </button>
+          )}
           <button
             onClick={copyCode}
-            className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
             title="Copy code"
           >
             {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-            {copied ? 'Copied' : 'Copy'}
+          </button>
+          <button
+            onClick={downloadCode}
+            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
+            title="Download .py"
+          >
+            <Download className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => setCode('')}
+            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-rose-300 border border-slate-700 cursor-pointer"
+            title="Clear editor"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => (activeProblem ? setCode(activeProblem.starter_code) : setCode(DEFAULT_PLAYGROUND))}
+            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
+            title="Reset code"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
           </button>
           <button
             onClick={() => onAskAI?.(code, 'debug', output?.stderr || '')}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 cursor-pointer"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            Ask AI Mentor
-          </button>
-          <button
-            onClick={() => (activeProblem ? setCode(activeProblem.starter_code) : setOutput(null))}
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
-            title="Reset"
-          >
-            <RotateCcw className="w-4 h-4" />
+            Ask AI
           </button>
           <button
             onClick={handleRun}
             disabled={running}
-            className="inline-flex items-center gap-2 px-5 py-2 rounded-xl text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 shadow-lg shadow-emerald-500/20 cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 cursor-pointer"
           >
             {running ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
-            {selectedProblemId ? 'Run & Submit Tests' : 'Run Code'}
-            <span className="hidden sm:inline text-[10px] opacity-70 ml-0.5">(Ctrl+↵)</span>
+            {selectedProblemId ? 'Run Tests' : 'Run'}
+            <span className="hidden sm:inline text-[10px] opacity-70">(Ctrl+↵)</span>
           </button>
         </div>
       </div>
@@ -139,6 +201,21 @@ export default function PlaygroundView({ initialCode, initialProblemId, onAskAI,
       {activeProblem && (
         <div className="glass-card rounded-2xl px-4 py-3 text-xs text-slate-300">
           <strong className="text-white">{activeProblem.title}:</strong> {activeProblem.description}
+        </div>
+      )}
+
+      {showStdin && !selectedProblemId && (
+        <div className="glass-card rounded-2xl p-3 space-y-1.5">
+          <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Custom Standard Input (fed to `input()`)
+          </label>
+          <textarea
+            rows={2}
+            value={stdin}
+            onChange={(e) => setStdin(e.target.value)}
+            placeholder="Example: 42"
+            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-slate-100 outline-none focus:border-cyan-400"
+          />
         </div>
       )}
 
@@ -155,7 +232,7 @@ export default function PlaygroundView({ initialCode, initialProblemId, onAskAI,
           <Editor
             height="100%"
             language="python"
-            theme="vs-dark"
+            theme={theme === 'light' ? 'light' : 'vs-dark'}
             value={code}
             onChange={(v) => setCode(v || '')}
             options={{
@@ -168,22 +245,30 @@ export default function PlaygroundView({ initialCode, initialProblemId, onAskAI,
           />
         </div>
 
-        {/* Console & Test Case Output */}
+        {/* Output Panel */}
         <div className="glass-card rounded-2xl p-4 flex flex-col max-h-[480px] overflow-y-auto space-y-3">
           <div className="flex items-center justify-between border-b border-slate-800 pb-2">
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
               Execution Output
             </span>
-            {output && (
-              <span className="text-[11px] text-slate-400">
-                {output.runtime_ms}ms • {output.sandbox_mode}
-              </span>
-            )}
+            <div className="flex items-center gap-2">
+              {output && (
+                <>
+                  <span className="text-[11px] text-slate-400">{output.runtime_ms}ms</span>
+                  <button
+                    onClick={() => setOutput(null)}
+                    className="text-[11px] text-slate-500 hover:text-slate-200 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </>
+              )}
+            </div>
           </div>
 
           {!output ? (
             <p className="text-xs text-slate-500 py-10 text-center">
-              Click <strong>Run Code</strong> to execute inside the sandbox.
+              Click <strong>Run</strong> (or press <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700">Ctrl+Enter</kbd>) to execute Python code.
             </p>
           ) : (
             <>
@@ -195,19 +280,19 @@ export default function PlaygroundView({ initialCode, initialProblemId, onAskAI,
                 }`}
               >
                 <span className="inline-flex items-center gap-1.5">
-                  {output.status === 'Passed' ? (
-                    <CheckCircle2 className="w-4 h-4" />
-                  ) : (
-                    <XCircle className="w-4 h-4" />
-                  )}
-                  Status: {output.status}
+                  {output.status === 'Passed' ? <CheckCircle2 className="w-4 h-4" /> : <XCircle className="w-4 h-4" />}
+                  {output.status}
                 </span>
                 {typeof output.total === 'number' && (
-                  <span>
-                    {output.passed}/{output.total} passed
-                  </span>
+                  <span>{output.passed}/{output.total} passed</span>
                 )}
               </div>
+
+              {output.error_summary && (
+                <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200">
+                  <strong>Error:</strong> {output.error_summary}
+                </div>
+              )}
 
               {output.results?.length > 0 && (
                 <div className="space-y-2">
@@ -259,6 +344,10 @@ export default function PlaygroundView({ initialCode, initialProblemId, onAskAI,
                   </button>
                 </div>
               )}
+
+              <p className="text-[10px] text-slate-500 pt-1 border-t border-slate-800">
+                Backend: {output.sandbox_mode}
+              </p>
             </>
           )}
         </div>

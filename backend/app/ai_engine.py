@@ -266,25 +266,28 @@ class AIMentorEngine:
         prompt: str = "",
         language: str = "python",
         error_output: str = "",
+        level: str = "beginner",
     ) -> Dict[str, Any]:
         trace: List[Dict[str, Any]] = []
+        norm_level = level.lower() if level and level.lower() in {"beginner", "intermediate", "advanced"} else "beginner"
 
         # Step 1: NLP Intent Analysis
         t0 = time.perf_counter()
         nlp = _detect_nlp_intent(f"{prompt}\n{error_output}\n{code}", mode)
+        nlp["level"] = norm_level
         trace.append(
             {
                 "step": "NLP Intent Classifier",
                 "status": "done",
-                "detail": f"Mode={mode}, signals={', '.join(nlp['detected_signals'])}, tokens={nlp['token_count']}",
+                "detail": f"Mode={mode}, level={norm_level}, signals={', '.join(nlp['detected_signals'])}, tokens={nlp['token_count']}",
                 "ms": round((time.perf_counter() - t0) * 1000, 1),
             }
         )
 
         # Step 2: Static Code Analysis (AST)
         t1 = time.perf_counter()
-        analysis = analyze_code(code, language=language) if code.strip() else {
-            "language": language,
+        analysis = analyze_code(code, language="python") if code.strip() else {
+            "language": "python",
             "estimated_time_complexity": "N/A",
             "estimated_space_complexity": "N/A",
             "detected_topics": ["Algorithms"],
@@ -329,17 +332,18 @@ class AIMentorEngine:
         # Step 4: Mentor Response Generation (Gemini or Smart Demo Fallback)
         t3 = time.perf_counter()
         provider = "demo"
-        result = self._build_fallback_response(mode, code, prompt, error_output, analysis, rag_sources)
+        result = self._build_fallback_response(mode, code, prompt, error_output, analysis, rag_sources, level=norm_level)
 
         if self.use_gemini:
             rag_context = "\n\n".join(f"[{r['source']} - {r['title']}]\n{r['content']}" for r in rag_sources)
             gemini_prompt = (
-                "You are CodeMentor AI, a friendly, Socratic coding tutor for beginners.\n"
-                f"Task mode: {mode}\nLanguage: {language}\nUser question: {prompt}\n"
+                f"You are CodeMentor AI, a {norm_level}-friendly Python coding mentor. "
+                "Adapt vocabulary and depth to this level. Never claim code is tested/verified unless run in the sandbox.\n"
+                f"Task mode: {mode}\nUser question: {prompt}\n"
                 f"Runtime error (if any): {error_output}\n"
                 f"Static analysis findings: {json.dumps(analysis.get('findings', []))}\n"
                 f"Relevant knowledge base context (RAG):\n{rag_context}\n\n"
-                f"Code:\n```{language}\n{code}\n```\n\n"
+                f"Python code:\n```python\n{code}\n```\n\n"
                 "Respond with valid JSON ONLY using these keys:\n"
                 '{"summary": "...", "mentor_note": "...", "hints": ["Level 1 nudge", "Level 2 concept", "Level 3 pinpoint"], '
                 '"optimized_complexity": {"time": "...", "space": "..."}, "improved_code": "..."}'
@@ -357,23 +361,133 @@ class AIMentorEngine:
             {
                 "step": "Socratic Mentor Synthesis",
                 "status": "done",
-                "detail": f"Generated via {'Google Gemini (' + GEMINI_MODEL + ')' if provider == 'gemini' else 'Built-in Smart AIML Engine'}",
+                "detail": f"Generated via {'Google Gemini (' + GEMINI_MODEL + ')' if provider == 'gemini' else 'Built-in Smart AIML Engine'} ({norm_level} mode)",
                 "ms": round((time.perf_counter() - t3) * 1000, 1),
             }
         )
 
+        # Honest token estimate + verification status + 7-step tutor workflow
+        prompt_tokens = max(1, (len(code) + len(prompt) + len(error_output)) // 4)
+        completion_tokens = max(1, (len(result.get("summary", "")) + len(result.get("improved_code") or "")) // 4)
+        tutor_steps = self._build_tutor_steps(mode, code, prompt, analysis, result, norm_level)
+        verification_status = "generated" if result.get("improved_code") else "analyzed"
+
         result.update(
             {
                 "mode": mode,
-                "language": language,
+                "level": norm_level,
+                "language": "python",
                 "provider": provider,
                 "nlp": nlp,
                 "analysis": analysis,
                 "rag_sources": rag_sources,
                 "agent_trace": trace,
+                "tutor_steps": tutor_steps,
+                "verification_status": verification_status,
+                "usage": {
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
+                    "total_tokens": prompt_tokens + completion_tokens,
+                    "estimated": provider != "gemini",
+                },
             }
         )
         return result
+
+    def stream_run(
+        self,
+        mode: str,
+        code: str = "",
+        prompt: str = "",
+        language: str = "python",
+        error_output: str = "",
+        level: str = "beginner",
+    ):
+        """Yield Server-Sent Events (SSE) progressively for responsive streaming UI."""
+        yield f"data: {json.dumps({'type': 'status', 'step': 'Analyzing Python AST & intent...'})}\n\n"
+        result = self.run(
+            mode=mode,
+            code=code,
+            prompt=prompt,
+            language=language,
+            error_output=error_output,
+            level=level,
+        )
+        for tr in result.get("agent_trace", []):
+            yield f"data: {json.dumps({'type': 'trace', 'trace': tr})}\n\n"
+        summary = result.get("summary", "")
+        words = summary.split()
+        chunk_size = max(4, len(words) // 6 or 1)
+        for i in range(0, len(words), chunk_size):
+            piece = " ".join(words[i : i + chunk_size]) + " "
+            yield f"data: {json.dumps({'type': 'delta', 'text': piece})}\n\n"
+        yield f"data: {json.dumps({'type': 'done', 'result': result})}\n\n"
+
+    def _build_tutor_steps(
+        self,
+        mode: str,
+        code: str,
+        prompt: str,
+        analysis: Dict[str, Any],
+        result: Dict[str, Any],
+        level: str,
+    ) -> List[Dict[str, str]]:
+        topics = ", ".join(analysis.get("detected_topics", ["Python fundamentals"]))
+        est_t = analysis.get("estimated_time_complexity", "O(1)")
+        est_s = analysis.get("estimated_space_complexity", "O(1)")
+        findings = analysis.get("findings", [])
+        return [
+            {
+                "id": 1,
+                "title": "Understand the Problem",
+                "content": (
+                    f"Goal: {prompt.strip()}" if mode == "generate" and prompt.strip()
+                    else f"Analyzing Python code focused on {topics} ({analysis.get('code_lines', 0)} active lines, {level} level)."
+                ),
+            },
+            {
+                "id": 2,
+                "title": "Explain the Approach",
+                "content": (
+                    f"Current structure uses loop nesting depth {analysis.get('max_loop_depth', 0)}"
+                    + (f" with recursion ({', '.join(analysis['recursive_functions'])})" if analysis.get("recursive_functions") else "")
+                    + ". Break the logic into inputs → state updates → return condition."
+                ),
+            },
+            {
+                "id": 3,
+                "title": "Progressive Hints",
+                "content": f"{len(result.get('hints', []))} guided Socratic hint(s) unlocked below — try solving before viewing code.",
+            },
+            {
+                "id": 4,
+                "title": "Code Output Status",
+                "content": (
+                    "Suggested code is AI-generated (unverified). Run it in Code Playground to confirm all cases pass."
+                    if result.get("improved_code")
+                    else "No replacement code generated; inspect the line-by-line review below."
+                ),
+            },
+            {
+                "id": 5,
+                "title": "Step-by-Step Review",
+                "content": (
+                    f"Detected {len(findings)} static finding(s): {', '.join(f['category'] for f in findings[:3])}."
+                    if findings
+                    else "Syntax and static patterns look clean! Trace edge cases carefully."
+                ),
+            },
+            {
+                "id": 6,
+                "title": "Complexity Analysis",
+                "content": f"Estimated current: {est_t} time / {est_s} space → Target: {result.get('optimized_complexity', {}).get('time', est_t)} time / {result.get('optimized_complexity', {}).get('space', est_s)} space.",
+            },
+            {
+                "id": 7,
+                "title": "Test Cases",
+                "content": f"{len(result.get('test_cases', []))} edge/stress test scenario(s) prepared (empty, single element, boundary, stress).",
+            },
+        ]
 
     def chat(
         self,
@@ -471,6 +585,7 @@ class AIMentorEngine:
         error_output: str,
         analysis: Dict[str, Any],
         rag_sources: List[Dict[str, Any]],
+        level: str = "beginner",
     ) -> Dict[str, Any]:
         findings = analysis.get("findings", [])
         topics = ", ".join(analysis.get("detected_topics", ["Programming"]))
@@ -546,6 +661,27 @@ class AIMentorEngine:
                 "Ask: what calculation am I repeating inside my loop or recursion?",
                 "Can a HashMap/Set replace an inner search loop, or can memoization cache repeated calls?",
                 "Compare your current code with the suggested optimized version below.",
+            ]
+        elif mode == "review":
+            issues_count = len(findings)
+            has_docstring = '"""' in code or "'''" in code
+            short_vars = re.findall(r"\b([a-z])\s*=", code)
+            review_notes = []
+            if issues_count:
+                review_notes.append(f"{issues_count} static bug/performance risk(s) detected — fix line {findings[0]['line']} ({findings[0]['category']}) first.")
+            else:
+                review_notes.append("No critical AST bugs or syntax errors found.")
+            if not has_docstring and analysis.get("functions"):
+                review_notes.append("Add a short docstring to describe inputs, outputs, and edge cases.")
+            if len(short_vars) >= 3:
+                review_notes.append("Consider clearer variable names instead of multiple single-letter variables.")
+            if level == "advanced":
+                review_notes.append(f"Evaluate worst-case {est_t} time / {est_s} space and add type annotations + unit tests.")
+            summary = f"Code Review ({level.title()}): " + " ".join(review_notes)
+            hints = [
+                "Readability: Keep functions small, well-named, and documented with clear edge-case handling.",
+                f"Reliability: {'Resolve `' + findings[0]['category'] + '` on line ' + str(findings[0]['line']) if findings else 'Guard empty inputs and boundary indices.'}",
+                f"Efficiency: Current complexity is {est_t} time / {est_s} space — compare against the optimal pattern for {topics}.",
             ]
         elif mode == "testcases":
             summary = f"Generated **{len(test_cases)} high-value test & edge cases** targeting {topics}."

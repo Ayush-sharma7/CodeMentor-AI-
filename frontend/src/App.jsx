@@ -11,6 +11,11 @@ import {
   ShieldCheck,
   Menu,
   X,
+  Sun,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Search,
 } from 'lucide-react'
 import { api, authStorage } from './api.js'
 import DashboardView from './components/DashboardView.jsx'
@@ -23,12 +28,13 @@ import ProfileMenu from './components/ProfileMenu.jsx'
 import AuthModal from './components/AuthModal.jsx'
 import ProfileModal from './components/ProfileModal.jsx'
 import ErrorBoundary from './components/ErrorBoundary.jsx'
+import QuickJumpModal from './components/QuickJumpModal.jsx'
 
 const NAV_ITEMS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'assistant', label: 'AI Assistant', icon: Sparkles },
+  { id: 'assistant', label: 'AI Workspace', icon: Sparkles },
   { id: 'dsa', label: 'DSA Learning', icon: BookOpen },
-  { id: 'playground', label: 'Code Playground', icon: TerminalSquare },
+  { id: 'playground', label: 'Playground', icon: TerminalSquare },
   { id: 'quiz', label: 'AI Quiz', icon: HelpCircle },
   { id: 'analytics', label: 'Analytics', icon: BarChart3 },
 ]
@@ -38,6 +44,15 @@ export default function App() {
   const [health, setHealth] = useState(null)
   const [dashboard, setDashboard] = useState(null)
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [quickJumpOpen, setQuickJumpOpen] = useState(false)
+  const [theme, setTheme] = useState(() => {
+    try {
+      return localStorage.getItem('cm_theme') === 'light' ? 'light' : 'dark'
+    } catch {
+      return 'dark'
+    }
+  })
 
   // Auth & Profile state
   const [authUser, setAuthUser] = useState(null)
@@ -53,6 +68,31 @@ export default function App() {
   const [playgroundCode, setPlaygroundCode] = useState('')
   const [playgroundProblemId, setPlaygroundProblemId] = useState('')
   const [dsaProblemId, setDsaProblemId] = useState('')
+
+  useEffect(() => {
+    const html = document.documentElement
+    html.classList.remove('dark', 'light')
+    html.classList.add(theme)
+    try {
+      localStorage.setItem('cm_theme', theme)
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme])
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setQuickJumpOpen((v) => !v)
+      }
+      if (e.key === 'Escape') {
+        setQuickJumpOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   const showToast = (msg) => {
     setToast(msg)
@@ -110,7 +150,7 @@ export default function App() {
     try {
       await api.auth.signout()
     } catch {
-      // ignore network error on signout
+      // ignore
     }
     authStorage.setToken('')
     setAuthUser(null)
@@ -149,18 +189,27 @@ export default function App() {
     setTab('assistant')
   }
 
+  const quickJumpItems = [
+    ...NAV_ITEMS.map((n) => ({ id: n.id, label: n.label, icon: n.icon, hint: 'View', action: () => setTab(n.id) })),
+    {
+      id: 'toggle-theme',
+      label: theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode',
+      icon: theme === 'dark' ? Sun : Moon,
+      hint: 'Theme',
+      action: () => setTheme((t) => (t === 'dark' ? 'light' : 'dark')),
+    },
+  ]
+
   const currentNav = NAV_ITEMS.find((n) => n.id === tab)
 
   return (
     <div className="min-h-screen flex bg-slate-950 text-slate-100">
-      {/* Toast Notification */}
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl bg-indigo-500 text-white text-xs font-semibold shadow-xl shadow-indigo-500/30 border border-indigo-400/50">
+        <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl bg-indigo-500 text-white text-xs font-semibold shadow-xl border border-indigo-400/50">
           {toast}
         </div>
       )}
 
-      {/* Mobile Sidebar Overlay */}
       {sidebarOpen && (
         <div
           className="fixed inset-0 bg-black/60 z-30 lg:hidden"
@@ -168,23 +217,23 @@ export default function App() {
         />
       )}
 
-      {/* Left Sidebar */}
+      {/* Left Sidebar (Desktop collapsible + Mobile drawer) */}
       <aside
-        className={`fixed lg:sticky top-0 left-0 z-40 h-screen w-64 shrink-0 bg-slate-950/95 border-r border-slate-800/80 flex flex-col transition-transform ${
-          sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
-        }`}
+        className={`fixed lg:sticky top-0 left-0 z-40 h-screen shrink-0 bg-slate-950/95 border-r border-slate-800/80 flex flex-col transition-all duration-200 ${
+          sidebarCollapsed ? 'lg:w-[74px]' : 'lg:w-60'
+        } w-60 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}
       >
-        <div className="p-5 border-b border-slate-800/80 flex items-center justify-between">
-          <div>
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-400 flex items-center justify-center shadow-lg shadow-indigo-500/25">
-                <Sparkles className="w-5 h-5 text-white" />
-              </div>
-              <div>
-                <h1 className="text-base font-bold text-white leading-tight">CodeMentor AI</h1>
-                <p className="text-[10px] text-slate-400">Personal AI Coding Tutor</p>
-              </div>
+        <div className="p-4 border-b border-slate-800/80 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-400 flex items-center justify-center shrink-0">
+              <Sparkles className="w-4.5 h-4.5 text-white" />
             </div>
+            {!sidebarCollapsed && (
+              <div className="min-w-0">
+                <h1 className="text-sm font-bold text-white leading-tight truncate">CodeMentor AI</h1>
+                <p className="text-[10px] text-slate-400 truncate">Python Coding Tutor</p>
+              </div>
+            )}
           </div>
           <button
             className="lg:hidden text-slate-400 hover:text-white"
@@ -194,7 +243,7 @@ export default function App() {
           </button>
         </div>
 
-        <nav className="flex-1 p-3 space-y-1">
+        <nav className="flex-1 p-2.5 space-y-1">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon
             const active = tab === item.id
@@ -205,36 +254,42 @@ export default function App() {
                   setTab(item.id)
                   setSidebarOpen(false)
                 }}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition cursor-pointer ${
+                title={sidebarCollapsed ? item.label : undefined}
+                className={`w-full flex items-center ${sidebarCollapsed ? 'lg:justify-center' : ''} gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition cursor-pointer ${
                   active
-                    ? 'bg-indigo-500/15 text-indigo-200 border border-indigo-400/30 shadow-sm'
+                    ? 'bg-indigo-500/15 text-indigo-200 border border-indigo-400/30'
                     : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900 border border-transparent'
                 }`}
               >
-                <Icon className="w-4 h-4" />
-                {item.label}
+                <Icon className="w-4 h-4 shrink-0" />
+                {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
               </button>
             )
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-800/80 space-y-2 text-[11px]">
-          <p className="text-slate-500 italic">
-            "Learn to Code. Understand Logic. Master Problem Solving."
-          </p>
-          {health && (
-            <div className="space-y-1 pt-1 text-slate-400">
+        <div className="p-3 border-t border-slate-800/80 space-y-2 text-[11px]">
+          <button
+            onClick={() => setSidebarCollapsed((v) => !v)}
+            className="hidden lg:flex w-full items-center justify-center gap-2 py-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-900 transition cursor-pointer"
+            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          >
+            {sidebarCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+            {!sidebarCollapsed && <span>Collapse</span>}
+          </button>
+          {!sidebarCollapsed && health?.status === 'ok' && (
+            <div className="space-y-1 pt-1 px-1 text-slate-400">
               <div className="flex items-center gap-1.5">
                 <Cpu className="w-3.5 h-3.5 text-indigo-400" />
-                AI: <span className="text-slate-200 capitalize">{health.ai_provider === 'gemini' ? 'Gemini Live' : 'Smart Demo'}</span>
+                <span>{health.ai_provider === 'gemini' ? 'Gemini Live' : 'Smart AIML'}</span>
               </div>
               <div className="flex items-center gap-1.5">
                 <Database className="w-3.5 h-3.5 text-cyan-400" />
-                DB: <span className="text-slate-200 uppercase">{health.db_provider}</span>
+                <span className="uppercase">{health.db_provider}</span>
               </div>
               <div className="flex items-center gap-1.5">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                RAG: <span className="text-slate-200">{health.rag_documents} docs / {health.rag_chunks} chunks</span>
+                <span>{health.rag_documents} docs / {health.rag_chunks}c</span>
               </div>
             </div>
           )}
@@ -243,7 +298,7 @@ export default function App() {
 
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-20 h-16 px-4 lg:px-7 border-b border-slate-800/80 bg-slate-950/80 backdrop-blur-md flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-20 h-15 px-4 lg:px-6 border-b border-slate-800/80 bg-slate-950/80 backdrop-blur-md flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
               className="lg:hidden p-2 rounded-lg bg-slate-900 border border-slate-800 text-slate-300"
@@ -251,15 +306,29 @@ export default function App() {
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="min-w-0">
-              <h2 className="text-lg font-bold text-white leading-none truncate">{currentNav?.label}</h2>
-              <p className="text-[11px] text-slate-400 mt-0.5 hidden sm:block truncate">
-                Learn to Code. Understand Logic. Master Problem Solving.
-              </p>
-            </div>
+            <h2 className="text-base font-bold text-white leading-none truncate">{currentNav?.label}</h2>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => setQuickJumpOpen(true)}
+              className="hidden sm:inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700/80 text-[11px] text-slate-400 hover:text-slate-100 cursor-pointer"
+              title="Quick jump (Ctrl+K)"
+            >
+              <Search className="w-3.5 h-3.5" />
+              <span>Jump</span>
+              <kbd className="text-[10px] px-1 rounded bg-slate-800 border border-slate-700">Ctrl+K</kbd>
+            </button>
+
+            <button
+              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+              className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 cursor-pointer"
+              title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              aria-label="Toggle color theme"
+            >
+              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+
             <span
               className={`hidden md:inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-full border ${
                 health?.status === 'ok'
@@ -268,7 +337,7 @@ export default function App() {
               }`}
             >
               <span className={`w-1.5 h-1.5 rounded-full ${health?.status === 'ok' ? 'bg-emerald-400' : 'bg-rose-400'}`} />
-              {health?.status === 'ok' ? 'API Connected' : 'API Offline'}
+              {health?.status === 'ok' ? 'API Online' : 'API Offline'}
             </span>
 
             <ProfileMenu
@@ -282,20 +351,17 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 p-4 lg:p-7 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
           <ErrorBoundary key={tab}>
             {tab === 'dashboard' && (
-              <DashboardView
-                data={dashboard}
-                onNavigate={setTab}
-                onOpenProblem={openProblemInDsa}
-              />
+              <DashboardView data={dashboard} onNavigate={setTab} onOpenProblem={openProblemInDsa} />
             )}
             {tab === 'assistant' && (
               <AssistantView
                 initialCode={assistantCode}
                 initialMode={assistantMode}
                 initialError={assistantError}
+                theme={theme}
                 onOpenInPlayground={openCodeInPlayground}
                 onRefreshDashboard={refreshDashboard}
               />
@@ -311,6 +377,8 @@ export default function App() {
               <PlaygroundView
                 initialCode={playgroundCode}
                 initialProblemId={playgroundProblemId}
+                theme={theme}
+                health={health}
                 onAskAI={askAI}
                 onRefreshDashboard={refreshDashboard}
               />
@@ -323,16 +391,12 @@ export default function App() {
               />
             )}
             {tab === 'analytics' && (
-              <AnalyticsView
-                data={dashboard}
-                onOpenProblem={openProblemInDsa}
-              />
+              <AnalyticsView data={dashboard} onOpenProblem={openProblemInDsa} />
             )}
           </ErrorBoundary>
         </main>
       </div>
 
-      {/* Modals */}
       <AuthModal
         open={authModalOpen}
         initialMode={authModalMode}
@@ -346,6 +410,12 @@ export default function App() {
         onUpdated={handleProfileUpdated}
         onSignOut={handleSignOut}
         onAccountDeleted={handleAccountDeleted}
+      />
+      <QuickJumpModal
+        open={quickJumpOpen}
+        items={quickJumpItems}
+        onClose={() => setQuickJumpOpen(false)}
+        onSelect={(item) => item.action()}
       />
     </div>
   )

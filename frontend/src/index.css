@@ -1,35 +1,140 @@
 @import "tailwindcss";
 
 @layer base {
-  :root {
+  :root,
+  html.dark {
     color-scheme: dark;
+    --cm-bg: #09090b;
+    --cm-surface: #111114;
+    --cm-surface-elevated: #18181b;
+    --cm-border: rgba(63, 63, 70, 0.55);
+    --cm-text: #f4f4f5;
+    --cm-text-muted: #a1a1aa;
+    --cm-accent: #6366f1;
+    --cm-scroll-track: #111114;
+    --cm-scroll-thumb: #3f3f46;
   }
+
+  html.light {
+    color-scheme: light;
+    --cm-bg: #f8fafc;
+    --cm-surface: #ffffff;
+    --cm-surface-elevated: #f1f5f9;
+    --cm-border: rgba(203, 213, 225, 0.9);
+    --cm-text: #0f172a;
+    --cm-text-muted: #475569;
+    --cm-accent: #4f46e5;
+    --cm-scroll-track: #f1f5f9;
+    --cm-scroll-thumb: #cbd5e1;
+  }
+
   body {
     font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    background:
-      radial-gradient(circle at 12% 0%, rgba(99, 102, 241, 0.14), transparent 36%),
-      radial-gradient(circle at 88% 8%, rgba(6, 182, 212, 0.10), transparent 32%),
-      #020617;
+    background-color: var(--cm-bg);
+    color: var(--cm-text);
     min-height: 100vh;
+    transition: background-color 0.2s ease, color 0.2s ease;
   }
+
   ::-webkit-scrollbar {
     width: 7px;
     height: 7px;
   }
   ::-webkit-scrollbar-track {
-    background: #0f172a;
+    background: var(--cm-scroll-track);
   }
   ::-webkit-scrollbar-thumb {
-    background: #334155;
+    background: var(--cm-scroll-thumb);
     border-radius: 9999px;
-  }
-  ::-webkit-scrollbar-thumb:hover {
-    background: #475569;
   }
 }
 
 .glass-card {
-  background: rgba(15, 23, 42, 0.72);
-  border: 1px solid rgba(51, 65, 85, 0.65);
-  backdrop-filter: blur(12px);
+  background: var(--cm-surface);
+  border: 1px solid var(--cm-border);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  transition: border-color 0.15s ease, background-color 0.2s ease;
+}
+
+/* Light-mode surface/text harmony for utility classes across views */
+html.light .bg-slate-950,
+html.light .bg-slate-950\/95,
+html.light .bg-slate-950\/80 {
+  background-color: #f8fafc !important;
+}
+html.light .bg-slate-900,
+html.light .bg-slate-900\/95,
+html.light .bg-slate-900\/90,
+html.light .bg-slate-900\/80,
+html.light .bg-slate-900\/70,
+html.light .bg-slate-900\/60,
+html.light .bg-slate-900\/50 {
+  background-color: #f1f5f9 !important;
+}
+html.light .bg-slate-800,
+html.light .bg-slate-800\/70,
+html.light .bg-slate-800\/40 {
+  background-color: #e2e8f0 !important;
+}
+html.light .border-slate-800,
+html.light .border-slate-800\/80,
+html.light .border-slate-700,
+html.light .border-slate-700\/80,
+html.light .border-slate-700\/70,
+html.light .divide-slate-800\/80 > :not([hidden]) ~ :not([hidden]) {
+  border-color: #cbd5e1 !important;
+}
+html.light .text-white {
+  color: #0f172a !important;
+}
+html.light .text-slate-100,
+html.light .text-slate-200 {
+  color: #1e293b !important;
+}
+html.light .text-slate-300,
+html.light .text-slate-400 {
+  color: #475569 !important;
+}
+html.light .text-slate-500 {
+  color: #64748b !important;
+}
+html.light .bg-indigo-500.text-white,
+html.light .bg-emerald-500.text-slate-950,
+html.light .bg-rose-600.text-white,
+html.light .bg-gradient-to-br.text-white {
+  color: #ffffff !important;
+}
+html.light .text-indigo-200,
+html.light .text-indigo-300 {
+  color: #4338ca !important;
+}
+html.light .text-emerald-200,
+html.light .text-emerald-300 {
+  color: #047857 !important;
+}
+html.light .text-cyan-200,
+html.light .text-cyan-300 {
+  color: #0e7490 !important;
+}
+html.light .text-amber-300 {
+  color: #b45309 !important;
+}
+html.light .text-rose-200,
+html.light .text-rose-300 {
+  color: #be123c !important;
+}
+html.light pre.bg-slate-950 {
+  background-color: #0f172a !important;
+  color: #a7f3d0 !important;
+}
+
+@keyframes cm-shimmer {
+  0% { opacity: 0.45; }
+  50% { opacity: 0.85; }
+  100% { opacity: 0.45; }
+}
+.skeleton {
+  background: var(--cm-surface-elevated);
+  border-radius: 0.75rem;
+  animation: cm-shimmer 1.4s ease-in-out infinite;
 }

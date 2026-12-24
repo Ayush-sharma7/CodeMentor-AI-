@@ -51,6 +51,48 @@ export const api = {
   dashboard: () => request('/dashboard'),
   assistant: (payload) =>
     request('/assistant', { method: 'POST', body: JSON.stringify(payload) }),
+  assistantStream: async (payload, onEvent) => {
+    const token = authStorage.getToken()
+    const res = await fetch(`${API_BASE}/assistant/stream`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(payload),
+    })
+    if (!res.ok) {
+      throw new Error(`Stream request failed (${res.status})`)
+    }
+    if (!res.body) {
+      const data = await request('/assistant', { method: 'POST', body: JSON.stringify(payload) })
+      onEvent?.({ type: 'done', result: data })
+      return data
+    }
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let finalResult = null
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const parts = buffer.split('\n\n')
+      buffer = parts.pop() || ''
+      for (const block of parts) {
+        const line = block.trim()
+        if (!line.startsWith('data: ')) continue
+        try {
+          const evt = JSON.parse(line.slice(6))
+          if (evt.type === 'done') finalResult = evt.result
+          onEvent?.(evt)
+        } catch {
+          // ignore malformed chunk
+        }
+      }
+    }
+    return finalResult
+  },
   assistantHistory: (limit = 15) => request(`/assistant/history?limit=${limit}`),
   chat: (payload) =>
     request('/chat', { method: 'POST', body: JSON.stringify(payload) }),

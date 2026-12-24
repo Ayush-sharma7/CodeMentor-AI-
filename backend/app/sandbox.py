@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import secrets
 import subprocess
 import sys
@@ -10,7 +11,15 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List
 
-from .config import SANDBOX_DOCKER_IMAGE, SANDBOX_MODE, SANDBOX_TIMEOUT_SECONDS
+import requests
+
+from .config import (
+    REMOTE_SANDBOX_API_KEY,
+    REMOTE_SANDBOX_URL,
+    SANDBOX_DOCKER_IMAGE,
+    SANDBOX_MODE,
+    SANDBOX_TIMEOUT_SECONDS,
+)
 
 BLOCKED_IMPORTS = {
     "os",
@@ -36,7 +45,6 @@ BLOCKED_CALLS = {
     "exec",
     "__import__",
     "compile",
-    "input",
     "breakpoint",
     "globals",
     "locals",
@@ -46,14 +54,56 @@ BLOCKED_CALLS = {
     "delattr",
 }
 MAX_OUTPUT_CHARS = 8000
+MAX_STDIN_CHARS = 4000
 
 
-def _validate_safe_python(code: str) -> str | None:
-    """AST guard preventing filesystem/network/process abuse when running in local fallback mode."""
+def get_sandbox_info() -> Dict[str, Any]:
+    """Return honest capability & isolation status for the configured execution backend."""
+    if SANDBOX_MODE == "remote" and REMOTE_SANDBOX_URL:
+        return {
+            "mode": "remote",
+            "is_hard_isolated": True,
+            "isolation_note": "Executes inside configured external isolated sandbox service.",
+        }
+    if SANDBOX_MODE == "docker":
+        return {
+            "mode": "docker",
+            "is_hard_isolated": True,
+            "isolation_note": f"Executes inside isolated container ({SANDBOX_DOCKER_IMAGE}) with --network none, 128 MB RAM, 0.5 CPU, read-only FS.",
+        }
+    return {
+        "mode": "local-restricted",
+        "is_hard_isolated": False,
+        "isolation_note": (
+            "Running in AST-guarded restricted subprocess fallback (timeout-bounded, dangerous imports blocked). "
+            "Set SANDBOX_MODE=docker or configure REMOTE_SANDBOX_URL for full OS container isolation."
+        ),
+    }
+
+
+def _format_error_summary(stderr: str) -> str:
+    """Produce a concise, beginner-readable summary from a Python traceback."""
+    text = (stderr or "").strip()
+    if not text:
+        return ""
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    last_line = lines[-1]
+    line_match = re.search(r"line\s+(\d+)", text)
+    if line_match and "line " not in last_line.lower():
+        return f"Line {line_match.group(1)}: {last_line}"
+    return last_line
+
+
+def _validate_safe_python(code: str, allow_input: bool = False) -> str | None:
+    """AST guard preventing filesystem/network/process abuse in local fallback mode."""
     try:
         tree = ast.parse(code)
     except SyntaxError:
-        return None  # Let Python report the exact syntax error nicely
+        return None  # Let Python report exact syntax error nicely
+
+    blocked_calls = set(BLOCKED_CALLS)
+    if not allow_input:
+        blocked_calls.add("input")
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -66,13 +116,55 @@ def _validate_safe_python(code: str) -> str | None:
             if root in BLOCKED_IMPORTS:
                 return f"Blocked import `{root}` inside the CodeMentor AI sandbox."
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            if node.func.id in BLOCKED_CALLS:
+            if node.func.id in blocked_calls:
                 return f"Blocked builtin `{node.func.id}()` inside the CodeMentor AI sandbox."
     return None
 
 
+def _run_remote(code: str, stdin_data: str = "") -> Dict[str, Any]:
+    """Integration hook for an external isolated Python runner (e.g., Judge0 / Piston / custom microservice)."""
+    start = time.perf_counter()
+    headers = {"Content-Type": "application/json"}
+    if REMOTE_SANDBOX_API_KEY:
+        headers["Authorization"] = f"Bearer {REMOTE_SANDBOX_API_KEY}"
+    try:
+        resp = requests.post(
+            REMOTE_SANDBOX_URL,
+            json={"language": "python", "code": code, "stdin": stdin_data[:MAX_STDIN_CHARS], "timeout": SANDBOX_TIMEOUT_SECONDS},
+            headers=headers,
+            timeout=SANDBOX_TIMEOUT_SECONDS + 4,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        stdout = str(data.get("stdout", ""))[:MAX_OUTPUT_CHARS]
+        stderr = str(data.get("stderr", ""))[:MAX_OUTPUT_CHARS]
+        exit_code = int(data.get("exit_code", 0 if not stderr else 1))
+        timed_out = bool(data.get("timed_out", False))
+        return {
+            "stdout": stdout,
+            "stderr": stderr,
+            "exit_code": exit_code,
+            "timed_out": timed_out,
+            "runtime_ms": round(float(data.get("runtime_ms", (time.perf_counter() - start) * 1000)), 1),
+            "sandbox_mode": "remote",
+            "is_hard_isolated": True,
+        }
+    except Exception as exc:
+        return {
+            "stdout": "",
+            "stderr": f"Remote sandbox unavailable: {exc}",
+            "exit_code": -1,
+            "timed_out": False,
+            "runtime_ms": round((time.perf_counter() - start) * 1000, 1),
+            "sandbox_mode": "remote",
+            "is_hard_isolated": True,
+        }
+
+
 def _run_subprocess(script_path: Path, stdin_data: str = "") -> Dict[str, Any]:
     start = time.perf_counter()
+    capped_stdin = (stdin_data or "")[:MAX_STDIN_CHARS]
+
     if SANDBOX_MODE == "docker":
         cmd = [
             "docker",
@@ -97,14 +189,16 @@ def _run_subprocess(script_path: Path, stdin_data: str = "") -> Dict[str, Any]:
             f"/work/{script_path.name}",
         ]
         mode_used = "docker"
+        is_hard_isolated = True
     else:
         cmd = [sys.executable, "-I", "-u", str(script_path)]
         mode_used = "local-restricted"
+        is_hard_isolated = False
 
     try:
         proc = subprocess.run(
             cmd,
-            input=stdin_data,
+            input=capped_stdin,
             capture_output=True,
             text=True,
             timeout=SANDBOX_TIMEOUT_SECONDS,
@@ -118,37 +212,37 @@ def _run_subprocess(script_path: Path, stdin_data: str = "") -> Dict[str, Any]:
             "timed_out": False,
             "runtime_ms": elapsed_ms,
             "sandbox_mode": mode_used,
+            "is_hard_isolated": is_hard_isolated,
         }
     except subprocess.TimeoutExpired:
-        elapsed_ms = round((time.perf_counter() - start) * 1000, 1)
         return {
             "stdout": "",
-            "stderr": f"Execution timed out after {SANDBOX_TIMEOUT_SECONDS}s (possible infinite loop).",
+            "stderr": f"Execution timed out after {SANDBOX_TIMEOUT_SECONDS}s (possible infinite loop or waiting for input).",
             "exit_code": -1,
             "timed_out": True,
-            "runtime_ms": elapsed_ms,
+            "runtime_ms": round((time.perf_counter() - start) * 1000, 1),
             "sandbox_mode": mode_used,
+            "is_hard_isolated": is_hard_isolated,
         }
     except FileNotFoundError:
-        # Docker binary unavailable -> fall back safely to restricted local runner
         if SANDBOX_MODE == "docker":
             try:
                 proc = subprocess.run(
                     [sys.executable, "-I", "-u", str(script_path)],
-                    input=stdin_data,
+                    input=capped_stdin,
                     capture_output=True,
                     text=True,
                     timeout=SANDBOX_TIMEOUT_SECONDS,
                     cwd=str(script_path.parent),
                 )
-                elapsed_ms = round((time.perf_counter() - start) * 1000, 1)
                 return {
                     "stdout": (proc.stdout or "")[:MAX_OUTPUT_CHARS],
                     "stderr": (proc.stderr or "")[:MAX_OUTPUT_CHARS],
                     "exit_code": proc.returncode,
                     "timed_out": False,
-                    "runtime_ms": elapsed_ms,
+                    "runtime_ms": round((time.perf_counter() - start) * 1000, 1),
                     "sandbox_mode": "local-restricted (docker unavailable)",
+                    "is_hard_isolated": False,
                 }
             except subprocess.TimeoutExpired:
                 return {
@@ -158,34 +252,42 @@ def _run_subprocess(script_path: Path, stdin_data: str = "") -> Dict[str, Any]:
                     "timed_out": True,
                     "runtime_ms": round((time.perf_counter() - start) * 1000, 1),
                     "sandbox_mode": "local-restricted (docker unavailable)",
+                    "is_hard_isolated": False,
                 }
         raise
 
 
 def execute_python(code: str, stdin_data: str = "") -> Dict[str, Any]:
-    safety_err = _validate_safe_python(code)
+    allow_input = bool(stdin_data) or (SANDBOX_MODE in {"docker", "remote"})
+    safety_err = _validate_safe_python(code, allow_input=allow_input)
     if safety_err:
         return {
             "status": "Error",
             "stdout": "",
             "stderr": safety_err,
+            "error_summary": safety_err,
             "exit_code": 1,
             "timed_out": False,
             "runtime_ms": 0.0,
             "sandbox_mode": "blocked-by-ast-guard",
+            "is_hard_isolated": False,
         }
 
-    with tempfile.TemporaryDirectory(prefix="cm_sandbox_") as tmpdir:
-        script = Path(tmpdir) / "solution.py"
-        script.write_text(code, encoding="utf-8")
-        res = _run_subprocess(script, stdin_data=stdin_data)
-        status = "Timeout" if res["timed_out"] else ("Passed" if res["exit_code"] == 0 else "Error")
-        res["status"] = status
-        return res
+    if SANDBOX_MODE == "remote" and REMOTE_SANDBOX_URL:
+        res = _run_remote(code, stdin_data=stdin_data)
+    else:
+        with tempfile.TemporaryDirectory(prefix="cm_sandbox_") as tmpdir:
+            script = Path(tmpdir) / "solution.py"
+            script.write_text(code, encoding="utf-8")
+            res = _run_subprocess(script, stdin_data=stdin_data)
+
+    res["status"] = "Timeout" if res["timed_out"] else ("Passed" if res["exit_code"] == 0 else "Error")
+    res["error_summary"] = _format_error_summary(res["stderr"])
+    return res
 
 
 def run_test_cases(code: str, test_cases: List[Dict[str, Any]]) -> Dict[str, Any]:
-    safety_err = _validate_safe_python(code)
+    safety_err = _validate_safe_python(code, allow_input=False)
     if safety_err:
         return {
             "status": "Error",
@@ -193,9 +295,11 @@ def run_test_cases(code: str, test_cases: List[Dict[str, Any]]) -> Dict[str, Any
             "total": len(test_cases),
             "results": [],
             "stderr": safety_err,
+            "error_summary": safety_err,
             "stdout": "",
             "runtime_ms": 0.0,
             "sandbox_mode": "blocked-by-ast-guard",
+            "is_hard_isolated": False,
         }
 
     marker = f"__CM_JSON_{secrets.token_hex(8)}__"
@@ -217,10 +321,13 @@ def run_test_cases(code: str, test_cases: List[Dict[str, Any]]) -> Dict[str, Any
         + f"    print('{marker}' + _cm_json.dumps(_cm_out, default=str))\n"
     )
 
-    with tempfile.TemporaryDirectory(prefix="cm_test_") as tmpdir:
-        script = Path(tmpdir) / "test_runner.py"
-        script.write_text(harness, encoding="utf-8")
-        res = _run_subprocess(script)
+    if SANDBOX_MODE == "remote" and REMOTE_SANDBOX_URL:
+        res = _run_remote(harness)
+    else:
+        with tempfile.TemporaryDirectory(prefix="cm_test_") as tmpdir:
+            script = Path(tmpdir) / "test_runner.py"
+            script.write_text(harness, encoding="utf-8")
+            res = _run_subprocess(script)
 
     raw_stdout = res["stdout"]
     parsed_results: List[Dict[str, Any]] = []
@@ -256,6 +363,8 @@ def run_test_cases(code: str, test_cases: List[Dict[str, Any]]) -> Dict[str, Any
         "results": parsed_results,
         "stdout": clean_stdout,
         "stderr": combined_err,
+        "error_summary": _format_error_summary(combined_err),
         "runtime_ms": res["runtime_ms"],
         "sandbox_mode": res["sandbox_mode"],
+        "is_hard_isolated": res.get("is_hard_isolated", False),
     }
