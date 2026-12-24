@@ -9,8 +9,10 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .ai_engine import AIMentorEngine
+from .ai_guards import user_quota
 from .analyzer import analyze_code
 from .auth import create_token, verify_token
+from .metrics import metrics
 from .middleware import ProductionMiddleware
 from .config import (
     AI_PROVIDER,
@@ -21,6 +23,8 @@ from .config import (
     KNOWLEDGE_BASE_DIR,
     MAX_CODE_CHARS,
     MAX_PROMPT_CHARS,
+    REQUIRE_ISOLATED_SANDBOX,
+    REQUIRE_PERSISTENT_DB,
     SANDBOX_MODE,
     SUPABASE_CONFIGURED,
     SUPPORTED_LANGUAGES,
@@ -54,8 +58,19 @@ app.add_middleware(
 async def unhandled_exception_handler(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"detail": "Internal server error."})
 
-# Initialize core intelligent engines
-db = LocalDatabase()
+# Initialize database (never silently fall back to SQLite when REQUIRE_PERSISTENT_DB=true)
+if SUPABASE_CONFIGURED:
+    from .db_supabase import SupabaseDatabase
+
+    db = SupabaseDatabase()
+elif REQUIRE_PERSISTENT_DB:
+    raise RuntimeError(
+        "REQUIRE_PERSISTENT_DB=true but SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are not configured. "
+        "Refusing to fall back to ephemeral SQLite."
+    )
+else:
+    db = LocalDatabase()
+
 rag = LocalRAGEngine(KNOWLEDGE_BASE_DIR, writable_dir=WRITABLE_KB_DIR)
 recommender = ProblemRecommender()
 ai_engine = AIMentorEngine(rag)
@@ -188,6 +203,7 @@ def signup(req: SignUpRequest) -> Dict[str, Any]:
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     token = create_token(user["id"], user["email"])
+    metrics.record_audit("signup", user["email"], "ok")
     return {"token": token, "user": user}
 
 
@@ -195,8 +211,10 @@ def signup(req: SignUpRequest) -> Dict[str, Any]:
 def signin(req: SignInRequest) -> Dict[str, Any]:
     user = db.authenticate_user(req.email, req.password)
     if not user:
+        metrics.record_audit("signin", req.email, "failed", "invalid credentials")
         raise HTTPException(status_code=401, detail="Invalid email or password.")
     token = create_token(user["id"], user["email"])
+    metrics.record_audit("signin", user["email"], "ok")
     return {"token": token, "user": user}
 
 
@@ -242,6 +260,7 @@ def change_password(
         raise HTTPException(status_code=403, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    metrics.record_audit("change_password", user_id, "ok")
     return {"status": "password_updated"}
 
 
@@ -252,6 +271,7 @@ def delete_account(authorization: Optional[str] = Header(default=None)) -> Dict[
         db.delete_user(user_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    metrics.record_audit("delete_account", user_id, "ok")
     return {"status": "deleted"}
 
 
@@ -269,10 +289,17 @@ def health() -> Dict[str, Any]:
         "auth_secret_configured": AUTH_SECRET_CONFIGURED,
         "sandbox_mode": sb["mode"],
         "sandbox_isolated": sb["is_hard_isolated"],
+        "require_isolated_sandbox": REQUIRE_ISOLATED_SANDBOX,
+        "require_persistent_db": REQUIRE_PERSISTENT_DB,
         "sandbox_note": sb["isolation_note"],
         "rag_documents": len(rag.list_documents()),
         "rag_chunks": len(rag.chunks),
     }
+
+
+@app.get("/api/metrics")
+def get_metrics() -> Dict[str, Any]:
+    return metrics.snapshot()
 
 
 @app.get("/api/presets")
@@ -299,6 +326,12 @@ def run_assistant(
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     user_id = _get_optional_user_id(authorization)
+    ok, quota_msg = user_quota.check(user_id)
+    if not ok:
+        metrics.record_ai_quota_block()
+        raise HTTPException(status_code=429, detail=quota_msg)
+    import time as _time
+    _t0 = _time.perf_counter()
     result = ai_engine.run(
         mode=req.mode,
         code=req.code,
@@ -307,6 +340,10 @@ def run_assistant(
         error_output=req.error_output,
         level=req.level,
     )
+    _ms = round((_time.perf_counter() - _t0) * 1000, 1)
+    _tok = result.get("usage", {}).get("total_tokens", 0)
+    user_quota.record(user_id, _tok)
+    metrics.record_ai(_ms, _tok, cache_hit=bool(result.get("cache_hit")))
     db.record_ai_history(
         mode=req.mode,
         prompt_or_code=req.prompt if req.mode == "generate" else req.code,
@@ -598,6 +635,9 @@ def run_playground(
         if not prob:
             raise HTTPException(status_code=404, detail="Problem not found.")
         res = run_test_cases(req.code, prob["test_cases"])
+        metrics.record_sandbox(failed=res["status"] in {"Error", "Timeout"})
+        if res.get("http_status") == 503:
+            raise HTTPException(status_code=503, detail=res["stderr"])
         db.record_submission(
             problem_id=prob["id"],
             problem_title=prob["title"],
@@ -615,6 +655,9 @@ def run_playground(
         return res
 
     res = execute_python(req.code, stdin_data=req.stdin)
+    metrics.record_sandbox(failed=res["status"] in {"Error", "Timeout"})
+    if res.get("http_status") == 503:
+        raise HTTPException(status_code=503, detail=res["stderr"])
     return res
 
 

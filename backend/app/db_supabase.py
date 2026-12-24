@@ -1,0 +1,375 @@
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List
+
+import requests
+
+from .auth import hash_password, verify_password
+from .config import SUPABASE_SERVICE_ROLE_KEY, SUPABASE_URL
+from .dsa_data import DSA_PROBLEMS, DSA_TOPICS
+
+logger = logging.getLogger("codementor.db.supabase")
+DEMO_USER_UUID = "00000000-0000-0000-0000-000000000001"
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _to_uuid(user_id: str) -> str:
+    return DEMO_USER_UUID if user_id == "demo-student" else user_id
+
+
+class SupabaseDatabase:
+    """Supabase PostgREST repository implementing the exact same contract as LocalDatabase."""
+
+    def __init__(
+        self,
+        url: str = SUPABASE_URL,
+        service_key: str = SUPABASE_SERVICE_ROLE_KEY,
+        timeout: int = 8,
+    ) -> None:
+        self.base_url = url.rstrip("/") + "/rest/v1"
+        self.timeout = timeout
+        self.headers = {
+            "apikey": service_key,
+            "Authorization": f"Bearer {service_key}",
+            "Content-Type": "application/json",
+            "Prefer": "return=representation",
+        }
+        self._seed_problems()
+
+    def _req(self, method: str, table: str, params: Dict[str, Any] | None = None, json_body: Any = None, prefer: str | None = None) -> Any:
+        headers = dict(self.headers)
+        if prefer:
+            headers["Prefer"] = prefer
+        resp = requests.request(
+            method,
+            f"{self.base_url}/{table}",
+            params=params,
+            json=json_body,
+            headers=headers,
+            timeout=self.timeout,
+        )
+        if resp.status_code >= 400:
+            logger.error("Supabase %s %s failed: %s", method, table, resp.status_code)
+            raise RuntimeError(f"Database operation failed ({resp.status_code}).")
+        if not resp.text.strip():
+            return None
+        return resp.json()
+
+    def _seed_problems(self) -> None:
+        try:
+            self._req("POST", "problems", json_body=DSA_PROBLEMS, prefer="resolution=merge-duplicates,return=minimal")
+        except Exception as exc:
+            logger.warning("Could not seed problems to Supabase: %s", exc)
+
+    def _sanitize_user(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        d = dict(row)
+        d.pop("password_hash", None)
+        return d
+
+    def get_user(self, user_id: str = "demo-student") -> Dict[str, Any]:
+        rows = self._req("GET", "users", params={"id": f"eq.{_to_uuid(user_id)}", "limit": 1}) or []
+        if rows:
+            return self._sanitize_user(rows[0])
+        return {
+            "id": user_id,
+            "email": "guest@codementor.ai",
+            "full_name": "Guest Coder",
+            "skill_level": "Beginner",
+            "goal": "Master Python & DSA",
+            "bio": "",
+            "current_streak": 0,
+            "best_streak": 0,
+        }
+
+    def create_user(self, email: str, full_name: str, password: str, skill_level: str = "Beginner") -> Dict[str, Any]:
+        norm_email = email.strip().lower()
+        existing = self._req("GET", "users", params={"email": f"eq.{norm_email}", "select": "id", "limit": 1}) or []
+        if existing:
+            raise ValueError("An account with this email already exists.")
+        now = datetime.now(timezone.utc)
+        user_id = str(uuid.uuid4())
+        rows = self._req(
+            "POST",
+            "users",
+            json_body={
+                "id": user_id,
+                "email": norm_email,
+                "full_name": full_name.strip() or "Student",
+                "password_hash": hash_password(password),
+                "skill_level": skill_level if skill_level in ("Beginner", "Intermediate", "Advanced") else "Beginner",
+                "goal": "Master DSA & ace coding interviews",
+                "bio": "",
+                "current_streak": 1,
+                "best_streak": 1,
+                "last_active_date": now.date().isoformat(),
+                "created_at": now.isoformat(),
+            },
+        )
+        progress_rows = [
+            {
+                "id": str(uuid.uuid4()),
+                "user_id": user_id,
+                "topic": t["name"],
+                "problems_attempted": 0,
+                "problems_solved": 0,
+                "quiz_accuracy": 0.0,
+                "mastery_score": 0.0,
+                "last_practiced_at": now.isoformat(),
+            }
+            for t in DSA_TOPICS
+        ]
+        self._req("POST", "learning_progress", json_body=progress_rows, prefer="return=minimal")
+        return self._sanitize_user(rows[0])
+
+    def authenticate_user(self, email: str, password: str) -> Dict[str, Any] | None:
+        norm_email = email.strip().lower()
+        rows = self._req("GET", "users", params={"email": f"eq.{norm_email}", "limit": 1}) or []
+        if not rows or not verify_password(password, rows[0].get("password_hash") or ""):
+            return None
+        return self._sanitize_user(rows[0])
+
+    def update_user_profile(
+        self,
+        user_id: str,
+        full_name: str | None = None,
+        skill_level: str | None = None,
+        goal: str | None = None,
+        bio: str | None = None,
+    ) -> Dict[str, Any]:
+        patch: Dict[str, Any] = {}
+        if full_name is not None:
+            patch["full_name"] = full_name.strip()
+        if skill_level in ("Beginner", "Intermediate", "Advanced"):
+            patch["skill_level"] = skill_level
+        if goal is not None:
+            patch["goal"] = goal.strip()[:160]
+        if bio is not None:
+            patch["bio"] = bio.strip()[:300]
+        rows = self._req("PATCH", "users", params={"id": f"eq.{_to_uuid(user_id)}"}, json_body=patch) or []
+        if not rows:
+            raise ValueError("User not found.")
+        return self._sanitize_user(rows[0])
+
+    def change_password(self, user_id: str, current_password: str, new_password: str) -> None:
+        rows = self._req("GET", "users", params={"id": f"eq.{_to_uuid(user_id)}", "select": "password_hash", "limit": 1}) or []
+        if not rows:
+            raise ValueError("User not found.")
+        if not verify_password(current_password, rows[0].get("password_hash") or ""):
+            raise PermissionError("Current password is incorrect.")
+        self._req("PATCH", "users", params={"id": f"eq.{_to_uuid(user_id)}"}, json_body={"password_hash": hash_password(new_password)}, prefer="return=minimal")
+
+    def delete_user(self, user_id: str) -> None:
+        if user_id == "demo-student" or user_id == DEMO_USER_UUID:
+            raise ValueError("The built-in demo account cannot be deleted.")
+        self._req("DELETE", "users", params={"id": f"eq.{_to_uuid(user_id)}"}, prefer="return=minimal")
+
+    def list_problems(self, topic: str | None = None, difficulty: str | None = None) -> List[Dict[str, Any]]:
+        params: Dict[str, Any] = {"order": "title.asc"}
+        if topic and topic != "All":
+            params["topic"] = f"eq.{topic}"
+        if difficulty and difficulty != "All":
+            params["difficulty"] = f"eq.{difficulty}"
+        return self._req("GET", "problems", params=params) or []
+
+    def get_problem(self, problem_id: str) -> Dict[str, Any] | None:
+        rows = self._req("GET", "problems", params={"id": f"eq.{problem_id}", "limit": 1}) or []
+        return rows[0] if rows else None
+
+    def get_progress(self, user_id: str = "demo-student") -> List[Dict[str, Any]]:
+        return self._req("GET", "learning_progress", params={"user_id": f"eq.{_to_uuid(user_id)}", "order": "topic.asc"}) or []
+
+    def get_problem_status_map(self, user_id: str = "demo-student") -> Dict[str, str]:
+        rows = self._req("GET", "submissions", params={"user_id": f"eq.{_to_uuid(user_id)}", "select": "problem_id,status"}) or []
+        status_map: Dict[str, str] = {}
+        for r in rows:
+            pid, st = r.get("problem_id"), r.get("status")
+            if not pid or status_map.get(pid) == "Passed":
+                continue
+            status_map[pid] = "Passed" if st == "Passed" else "Attempted"
+        return status_map
+
+    def record_submission(
+        self,
+        problem_id: str | None,
+        problem_title: str,
+        topic: str,
+        language: str,
+        code: str,
+        status: str,
+        passed_tests: int,
+        total_tests: int,
+        runtime_ms: float,
+        stdout: str = "",
+        stderr: str = "",
+        user_id: str = "demo-student",
+    ) -> Dict[str, Any]:
+        uid = _to_uuid(user_id)
+        now = _now_iso()
+        already_solved = False
+        if problem_id and status == "Passed":
+            prior = self._req("GET", "submissions", params={"user_id": f"eq.{uid}", "problem_id": f"eq.{problem_id}", "status": "eq.Passed", "limit": 1}) or []
+            already_solved = bool(prior)
+        sub_id = str(uuid.uuid4())
+        self._req(
+            "POST",
+            "submissions",
+            json_body={
+                "id": sub_id,
+                "user_id": uid,
+                "problem_id": problem_id,
+                "problem_title": problem_title,
+                "topic": topic,
+                "language": language,
+                "code": code,
+                "status": status,
+                "passed_tests": passed_tests,
+                "total_tests": total_tests,
+                "runtime_ms": runtime_ms,
+                "stdout": stdout,
+                "stderr": stderr,
+                "created_at": now,
+            },
+            prefer="return=minimal",
+        )
+        prog_rows = self._req("GET", "learning_progress", params={"user_id": f"eq.{uid}", "topic": f"eq.{topic}", "limit": 1}) or []
+        if prog_rows:
+            cur = prog_rows[0]
+            att = int(cur["problems_attempted"]) + 1
+            sol = int(cur["problems_solved"]) + (1 if (status == "Passed" and not already_solved) else 0)
+            qacc = float(cur["quiz_accuracy"])
+            mastery = min(100.0, round(0.6 * min(100.0, (sol / att) * 100.0) + 0.4 * qacc, 1))
+            self._req("PATCH", "learning_progress", params={"id": f"eq.{cur['id']}"}, json_body={"problems_attempted": att, "problems_solved": sol, "mastery_score": mastery, "last_practiced_at": now}, prefer="return=minimal")
+        return {"id": sub_id, "status": status, "created_at": now}
+
+    def get_recent_submissions(self, limit: int = 10, user_id: str = "demo-student") -> List[Dict[str, Any]]:
+        return self._req(
+            "GET",
+            "submissions",
+            params={"user_id": f"eq.{_to_uuid(user_id)}", "order": "created_at.desc", "limit": limit, "select": "id,problem_id,problem_title,topic,language,status,passed_tests,total_tests,runtime_ms,created_at"},
+        ) or []
+
+    def record_quiz_result(self, topic: str, difficulty: str, score: int, total_questions: int, answers: List[Dict[str, Any]], user_id: str = "demo-student") -> Dict[str, Any]:
+        uid = _to_uuid(user_id)
+        qid = str(uuid.uuid4())
+        accuracy = round((score / total_questions) * 100.0, 1) if total_questions else 0.0
+        now = _now_iso()
+        self._req("POST", "quiz_results", json_body={"id": qid, "user_id": uid, "topic": topic, "difficulty": difficulty, "score": score, "total_questions": total_questions, "accuracy": accuracy, "answers": answers, "created_at": now}, prefer="return=minimal")
+        if topic and topic != "Mixed":
+            self.update_topic_quiz_accuracy(topic, accuracy, user_id=user_id)
+        return {"id": qid, "score": score, "total_questions": total_questions, "accuracy": accuracy, "created_at": now}
+
+    def update_topic_quiz_accuracy(self, topic: str, accuracy: float, user_id: str = "demo-student") -> None:
+        uid = _to_uuid(user_id)
+        rows = self._req("GET", "learning_progress", params={"user_id": f"eq.{uid}", "topic": f"eq.{topic}", "limit": 1}) or []
+        now = _now_iso()
+        if rows:
+            cur = rows[0]
+            new_qacc = round((float(cur["quiz_accuracy"]) + accuracy) / 2.0, 1) if cur["quiz_accuracy"] else accuracy
+            att = int(cur["problems_attempted"])
+            sol = int(cur["problems_solved"])
+            solve_ratio = min(100.0, (sol / att) * 100.0) if att else new_qacc
+            mastery = min(100.0, round(0.55 * solve_ratio + 0.45 * new_qacc, 1))
+            self._req("PATCH", "learning_progress", params={"id": f"eq.{cur['id']}"}, json_body={"quiz_accuracy": new_qacc, "mastery_score": mastery, "last_practiced_at": now}, prefer="return=minimal")
+
+    def get_quiz_results(self, limit: int = 12, user_id: str = "demo-student") -> List[Dict[str, Any]]:
+        return self._req("GET", "quiz_results", params={"user_id": f"eq.{_to_uuid(user_id)}", "order": "created_at.desc", "limit": limit, "select": "id,topic,difficulty,score,total_questions,accuracy,created_at"}) or []
+
+    def record_ai_history(self, mode: str, prompt_or_code: str, language: str, response: Dict[str, Any], rag_sources: List[Dict[str, Any]], provider: str, user_id: str = "demo-student") -> None:
+        self._req("POST", "ai_history", json_body={"id": str(uuid.uuid4()), "user_id": _to_uuid(user_id), "mode": mode, "prompt_or_code": prompt_or_code[:4000], "language": language, "response": response, "rag_sources": rag_sources, "provider": provider, "created_at": _now_iso()}, prefer="return=minimal")
+
+    def get_ai_history(self, limit: int = 15, user_id: str = "demo-student", query: str = "") -> List[Dict[str, Any]]:
+        params: Dict[str, Any] = {"user_id": f"eq.{_to_uuid(user_id)}", "order": "created_at.desc", "limit": limit, "select": "id,mode,language,provider,created_at,prompt_or_code"}
+        if query.strip():
+            params["prompt_or_code"] = f"ilike.*{query.strip()}*"
+        rows = self._req("GET", "ai_history", params=params) or []
+        return [{"id": r["id"], "mode": r["mode"], "language": r["language"], "provider": r["provider"], "created_at": r["created_at"], "preview": (r.get("prompt_or_code") or "")[:180]} for r in rows]
+
+    def create_interview_session(self, user_id: str, topic: str, difficulty: str, question: str, hint: str = "") -> Dict[str, Any]:
+        sid = str(uuid.uuid4())
+        now = _now_iso()
+        self._req("POST", "interview_sessions", json_body={"id": sid, "user_id": _to_uuid(user_id), "topic": topic, "difficulty": difficulty, "question": question, "hint": hint, "created_at": now}, prefer="return=minimal")
+        return {"id": sid, "topic": topic, "difficulty": difficulty, "question": question, "hint": hint, "created_at": now}
+
+    def save_interview_evaluation(self, session_id: str, user_id: str, user_answer: str, score: int, verdict: str, feedback: Dict[str, Any]) -> Dict[str, Any]:
+        now = _now_iso()
+        rows = self._req("PATCH", "interview_sessions", params={"id": f"eq.{session_id}", "user_id": f"eq.{_to_uuid(user_id)}"}, json_body={"user_answer": user_answer[:4000], "score": score, "verdict": verdict, "feedback": feedback, "evaluated_at": now}) or []
+        if not rows:
+            raise ValueError("Interview session not found.")
+        return rows[0]
+
+    def get_interview_history(self, limit: int = 12, user_id: str = "demo-student") -> List[Dict[str, Any]]:
+        return self._req("GET", "interview_sessions", params={"user_id": f"eq.{_to_uuid(user_id)}", "order": "created_at.desc", "limit": limit}) or []
+
+    def create_snippet(self, user_id: str, title: str, code: str, topic: str = "General", notes: str = "", is_favorite: bool = False) -> Dict[str, Any]:
+        rows = self._req("POST", "saved_snippets", json_body={"id": str(uuid.uuid4()), "user_id": _to_uuid(user_id), "title": title.strip()[:100] or "Untitled", "topic": topic[:40], "code": code[:20000], "notes": notes[:500], "is_favorite": is_favorite, "created_at": _now_iso()}) or []
+        return rows[0]
+
+    def list_snippets(self, user_id: str = "demo-student", query: str = "", favorites_only: bool = False) -> List[Dict[str, Any]]:
+        params: Dict[str, Any] = {"user_id": f"eq.{_to_uuid(user_id)}", "order": "is_favorite.desc,created_at.desc"}
+        if favorites_only:
+            params["is_favorite"] = "eq.true"
+        if query.strip():
+            params["title"] = f"ilike.*{query.strip()}*"
+        return self._req("GET", "saved_snippets", params=params) or []
+
+    def toggle_snippet_favorite(self, user_id: str, snippet_id: str) -> Dict[str, Any] | None:
+        rows = self._req("GET", "saved_snippets", params={"id": f"eq.{snippet_id}", "user_id": f"eq.{_to_uuid(user_id)}", "limit": 1}) or []
+        if not rows:
+            return None
+        updated = self._req("PATCH", "saved_snippets", params={"id": f"eq.{snippet_id}", "user_id": f"eq.{_to_uuid(user_id)}"}, json_body={"is_favorite": not bool(rows[0]["is_favorite"])}) or []
+        return updated[0] if updated else None
+
+    def delete_snippet(self, user_id: str, snippet_id: str) -> bool:
+        rows = self._req("DELETE", "saved_snippets", params={"id": f"eq.{snippet_id}", "user_id": f"eq.{_to_uuid(user_id)}"}) or []
+        return len(rows) > 0
+
+    def record_feedback(self, user_id: str | None, category: str, rating: int, message: str) -> Dict[str, Any]:
+        fid = str(uuid.uuid4())
+        now = _now_iso()
+        self._req("POST", "feedback", json_body={"id": fid, "user_id": _to_uuid(user_id) if user_id and user_id != "demo-student" else None, "category": category, "rating": max(1, min(5, int(rating))), "message": message[:2000], "created_at": now}, prefer="return=minimal")
+        return {"id": fid, "category": category, "rating": rating, "created_at": now}
+
+    def get_activity_chart(self, user_id: str = "demo-student", days: int = 7) -> List[Dict[str, Any]]:
+        today = datetime.now(timezone.utc).date()
+        return [
+            {"date": (today - timedelta(days=o)).isoformat(), "day": (today - timedelta(days=o)).strftime("%a"), "submissions": 0, "quizzes": 0, "ai_sessions": 0, "total": 0}
+            for o in range(days - 1, -1, -1)
+        ]
+
+    def get_dashboard_summary(self, user_id: str = "demo-student") -> Dict[str, Any]:
+        user = self.get_user(user_id)
+        progress = self.get_progress(user_id)
+        submissions = self.get_recent_submissions(limit=10, user_id=user_id)
+        quizzes = self.get_quiz_results(limit=20, user_id=user_id)
+        total_solved = sum(int(p["problems_solved"]) for p in progress)
+        total_attempted = sum(int(p["problems_attempted"]) for p in progress)
+        coding_accuracy = round((total_solved / total_attempted) * 100.0, 1) if total_attempted else 0.0
+        avg_quiz_accuracy = round(sum(float(q["accuracy"]) for q in quizzes) / len(quizzes), 1) if quizzes else 0.0
+        overall_progress = round(sum(float(p["mastery_score"]) for p in progress) / len(progress), 1) if progress else 0.0
+        return {
+            "user": user,
+            "stats": {
+                "total_problems_solved": total_solved,
+                "total_problems_attempted": total_attempted,
+                "coding_accuracy": coding_accuracy,
+                "quizzes_completed": len(quizzes),
+                "quiz_accuracy": avg_quiz_accuracy,
+                "interviews_completed": 0,
+                "snippets_count": len(self.list_snippets(user_id=user_id)),
+                "overall_progress": overall_progress,
+                "current_streak": user.get("current_streak", 0),
+                "best_streak": user.get("best_streak", 0),
+                "ai_sessions": len(self.get_ai_history(limit=50, user_id=user_id)),
+            },
+            "progress": progress,
+            "recently_studied_topics": progress[:4],
+            "activity_chart": self.get_activity_chart(user_id=user_id),
+            "recent_submissions": submissions,
+            "quiz_results": quizzes[:10],
+        }

@@ -7,6 +7,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List
@@ -16,10 +17,14 @@ import requests
 from .config import (
     REMOTE_SANDBOX_API_KEY,
     REMOTE_SANDBOX_URL,
+    REQUIRE_ISOLATED_SANDBOX,
     SANDBOX_DOCKER_IMAGE,
+    SANDBOX_MAX_CONCURRENCY,
     SANDBOX_MODE,
     SANDBOX_TIMEOUT_SECONDS,
 )
+
+_SANDBOX_SEMAPHORE = threading.BoundedSemaphore(max(1, SANDBOX_MAX_CONCURRENCY))
 
 BLOCKED_IMPORTS = {
     "os",
@@ -175,11 +180,17 @@ def _run_subprocess(script_path: Path, stdin_data: str = "") -> Dict[str, Any]:
             "none",
             "--memory",
             "128m",
+            "--memory-swap",
+            "128m",
             "--cpus",
             "0.5",
             "--pids-limit",
             "64",
             "--read-only",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges:true",
+            "--tmpfs",
+            "/tmp:noexec,nosuid,size=16m",
             "-v",
             f"{script_path.parent}:/work:ro",
             SANDBOX_DOCKER_IMAGE,
@@ -195,6 +206,12 @@ def _run_subprocess(script_path: Path, stdin_data: str = "") -> Dict[str, Any]:
         mode_used = "local-restricted"
         is_hard_isolated = False
 
+    import os as _os
+    # Strip host environment secrets from child processes (preserve PATH only for locating docker binary)
+    clean_env = {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"}
+    if SANDBOX_MODE == "docker":
+        clean_env["PATH"] = _os.environ.get("PATH", "")
+
     try:
         proc = subprocess.run(
             cmd,
@@ -203,6 +220,7 @@ def _run_subprocess(script_path: Path, stdin_data: str = "") -> Dict[str, Any]:
             text=True,
             timeout=SANDBOX_TIMEOUT_SECONDS,
             cwd=str(script_path.parent),
+            env=clean_env,
         )
         elapsed_ms = round((time.perf_counter() - start) * 1000, 1)
         return {
@@ -257,7 +275,28 @@ def _run_subprocess(script_path: Path, stdin_data: str = "") -> Dict[str, Any]:
         raise
 
 
+def _check_isolation_gate() -> Dict[str, Any] | None:
+    if REQUIRE_ISOLATED_SANDBOX and not get_sandbox_info()["is_hard_isolated"]:
+        return {
+            "status": "Error",
+            "stdout": "",
+            "stderr": "Isolated sandbox required in this environment. Configure SANDBOX_MODE=docker or REMOTE_SANDBOX_URL.",
+            "error_summary": "Isolated sandbox required (503).",
+            "exit_code": -1,
+            "timed_out": False,
+            "runtime_ms": 0.0,
+            "sandbox_mode": "disabled-require-isolated",
+            "is_hard_isolated": False,
+            "http_status": 503,
+        }
+    return None
+
+
 def execute_python(code: str, stdin_data: str = "") -> Dict[str, Any]:
+    gate_err = _check_isolation_gate()
+    if gate_err:
+        return gate_err
+
     allow_input = bool(stdin_data) or (SANDBOX_MODE in {"docker", "remote"})
     safety_err = _validate_safe_python(code, allow_input=allow_input)
     if safety_err:
@@ -273,13 +312,29 @@ def execute_python(code: str, stdin_data: str = "") -> Dict[str, Any]:
             "is_hard_isolated": False,
         }
 
-    if SANDBOX_MODE == "remote" and REMOTE_SANDBOX_URL:
-        res = _run_remote(code, stdin_data=stdin_data)
-    else:
-        with tempfile.TemporaryDirectory(prefix="cm_sandbox_") as tmpdir:
-            script = Path(tmpdir) / "solution.py"
-            script.write_text(code, encoding="utf-8")
-            res = _run_subprocess(script, stdin_data=stdin_data)
+    acquired = _SANDBOX_SEMAPHORE.acquire(timeout=2.0)
+    if not acquired:
+        return {
+            "status": "Error",
+            "stdout": "",
+            "stderr": "Sandbox busy — concurrency limit reached. Please retry shortly.",
+            "error_summary": "Sandbox concurrency limit reached.",
+            "exit_code": -1,
+            "timed_out": False,
+            "runtime_ms": 0.0,
+            "sandbox_mode": get_sandbox_info()["mode"],
+            "is_hard_isolated": get_sandbox_info()["is_hard_isolated"],
+        }
+    try:
+        if SANDBOX_MODE == "remote" and REMOTE_SANDBOX_URL:
+            res = _run_remote(code, stdin_data=stdin_data)
+        else:
+            with tempfile.TemporaryDirectory(prefix="cm_sandbox_") as tmpdir:
+                script = Path(tmpdir) / "solution.py"
+                script.write_text(code, encoding="utf-8")
+                res = _run_subprocess(script, stdin_data=stdin_data)
+    finally:
+        _SANDBOX_SEMAPHORE.release()
 
     res["status"] = "Timeout" if res["timed_out"] else ("Passed" if res["exit_code"] == 0 else "Error")
     res["error_summary"] = _format_error_summary(res["stderr"])
@@ -287,6 +342,10 @@ def execute_python(code: str, stdin_data: str = "") -> Dict[str, Any]:
 
 
 def run_test_cases(code: str, test_cases: List[Dict[str, Any]]) -> Dict[str, Any]:
+    gate_err = _check_isolation_gate()
+    if gate_err:
+        return {**gate_err, "passed": 0, "total": len(test_cases), "results": []}
+
     safety_err = _validate_safe_python(code, allow_input=False)
     if safety_err:
         return {

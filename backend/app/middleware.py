@@ -10,6 +10,8 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from .metrics import metrics
+
 logger = logging.getLogger("codementor.http")
 if not logger.handlers:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -39,7 +41,11 @@ class ProductionMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
-        client_ip = request.client.host if request.client else "unknown"
+        forwarded = request.headers.get("x-forwarded-for", "").strip()
+        if forwarded:
+            client_ip = forwarded.split(",")[0].strip()
+        else:
+            client_ip = request.client.host if request.client else "unknown"
         now = time.time()
 
         # Sliding-window rate limit (best-effort per instance on serverless)
@@ -59,6 +65,7 @@ class ProductionMiddleware(BaseHTTPMiddleware):
             while q and q[0] < cutoff:
                 q.popleft()
             if len(q) >= limit:
+                metrics.record_http(429, 0.0)
                 return JSONResponse(
                     status_code=429,
                     content={"detail": "Rate limit exceeded. Please wait a moment and try again."},
@@ -69,6 +76,8 @@ class ProductionMiddleware(BaseHTTPMiddleware):
         start = time.perf_counter()
         response = await call_next(request)
         duration_ms = round((time.perf_counter() - start) * 1000, 1)
+        if path.startswith("/api/"):
+            metrics.record_http(response.status_code, duration_ms)
 
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
