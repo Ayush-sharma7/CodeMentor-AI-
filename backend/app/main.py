@@ -3,16 +3,15 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 # pyrefly: ignore[missing-import]
-from fastapi import FastAPI, Header, HTTPException, Query
-# pyrefly: ignore[missing-import]
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-# pyrefly: ignore[missing-import]
-from fastapi.responses import PlainTextResponse, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .ai_engine import AIMentorEngine
 from .analyzer import analyze_code
 from .auth import create_token, verify_token
+from .middleware import ProductionMiddleware
 from .config import (
     AI_PROVIDER,
     AUTH_SECRET_CONFIGURED,
@@ -40,6 +39,7 @@ app = FastAPI(
     version="1.0.0",
 )
 
+app.add_middleware(ProductionMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=FRONTEND_ORIGINS,
@@ -48,6 +48,11 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    return JSONResponse(status_code=500, content={"detail": "Internal server error."})
 
 # Initialize core intelligent engines
 db = LocalDatabase()

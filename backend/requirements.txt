@@ -5,5 +5,5 @@ python-dotenv>=1.0.1
 python-multipart>=0.0.12
 scikit-learn>=1.5.0
 numpy>=1.26.0
-google-generativeai>=0.8.0
+google-genai>=1.0.0
 requests>=2.32.0
