@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+# pyrefly: ignore[missing-import]
 from fastapi import FastAPI, Header, HTTPException, Query
+# pyrefly: ignore[missing-import]
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
