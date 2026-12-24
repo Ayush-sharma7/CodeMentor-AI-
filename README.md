@@ -42,10 +42,10 @@ App: http://localhost:5173
 
 ### Run Automated Tests & Production Build
 ```powershell
-# Backend test suite
-..\.venv\Scripts\python.exe -m unittest backend/tests/test_api.py -v
+# Full backend test suite (API, security hardening, and critical bugfix tests)
+..\.venv\Scripts\python.exe -m unittest discover -s backend/tests -v
 
-# Frontend build
+# Frontend production build
 cd frontend
 npm run build
 ```
@@ -58,13 +58,13 @@ npm run build
 | UI/UX & Shell | `frontend/src/index.css`, `App.jsx`, `DashboardView.jsx`, `ProfileMenu.jsx`, `Skeleton.jsx`, `QuickJumpModal.jsx` |
 | Workspace & Playground | `AssistantView.jsx`, `PlaygroundView.jsx`, `SnippetsView.jsx` |
 | Learning Modules | `DsaLearningView.jsx`, `QuizView.jsx`, `InterviewView.jsx`, `RoadmapView.jsx`, `backend/app/dsa_data.py`, `learning_bank.py` |
-| Backend, Auth & DB | `backend/app/main.py`, `auth.py`, `config.py`, `middleware.py`, `db.py`, `backend/supabase_schema.sql` |
+| Backend, Auth & DB | `backend/app/main.py`, `auth.py`, `config.py`, `middleware.py`, `db.py`, `db_supabase.py`, `backend/supabase_schema.sql` |
 | AI, RAG & Sandbox | `backend/app/ai_engine.py`, `analyzer.py`, `rag.py`, `recommender.py`, `sandbox.py`, `knowledge_base/` |
 
 ---
 
 ## Environment & Security Notes
 - See [backend/.env.example](backend/.env.example) (dev) and [backend/.env.production.example](backend/.env.production.example) (prod).
-- **Supabase PostgreSQL:** Complete 9-table schema with hardened RLS is in [backend/supabase_schema.sql](backend/supabase_schema.sql). Until a live Supabase adapter is connected, the backend honestly reports `db_provider: "sqlite"` (ephemeral `/tmp/codementor.db` on Vercel).
-- **Code Execution Isolation:** Use `docker compose -f docker/docker-compose.yml up --build` (`SANDBOX_MODE=docker`) or configure `REMOTE_SANDBOX_URL` (`SANDBOX_MODE=remote`) for hard OS isolation. Without those, `local-restricted` AST-guarded execution is used and flagged honestly in `/api/health` and the UI.
+- **Database Persistence (9 tables):** Both SQLite (`LocalDatabase`, local dev) and Supabase PostgreSQL (`SupabaseDatabase` in [backend/app/db_supabase.py](backend/app/db_supabase.py)) implement the full 9-table contract (`users`, `problems`, `submissions`, `learning_progress`, `quiz_results`, `ai_history`, `interview_sessions`, `saved_snippets`, `feedback`). Run [backend/supabase_schema.sql](backend/supabase_schema.sql) and set `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`. Set `REQUIRE_PERSISTENT_DB=true` in production to fail startup instead of falling back to SQLite. `/api/health` always reports the **actual** active provider (`db_provider`), live `db_healthy`, and `db_table_count: 9`.
+- **Code Execution Isolation:** Use `docker compose -f docker/docker-compose.yml up --build` (`SANDBOX_MODE=docker`) or configure `REMOTE_SANDBOX_URL` (`SANDBOX_MODE=remote`) for hard OS isolation. `SANDBOX_MODE=docker` **never** falls back silently to local Python — missing Docker or daemon startup errors (exit `125`/`126`/`127`) return HTTP `503`. Set `REQUIRE_ISOLATED_SANDBOX=true` in production to block `local-restricted` execution with HTTP `503`. Both normal runs and automated test grading share a bounded concurrency semaphore (`SANDBOX_MAX_CONCURRENCY`, queue timeout `SANDBOX_QUEUE_TIMEOUT_SECONDS`, HTTP `429` when busy).
 - **API Keys:** Never expose `GEMINI_API_KEY`, `AUTH_SECRET`, or `SUPABASE_SERVICE_ROLE_KEY` in frontend code.

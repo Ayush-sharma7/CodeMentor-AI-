@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,10 +23,14 @@ from .config import (
     SANDBOX_DOCKER_IMAGE,
     SANDBOX_MAX_CONCURRENCY,
     SANDBOX_MODE,
+    SANDBOX_QUEUE_TIMEOUT_SECONDS,
     SANDBOX_TIMEOUT_SECONDS,
 )
 
 _SANDBOX_SEMAPHORE = threading.BoundedSemaphore(max(1, SANDBOX_MAX_CONCURRENCY))
+
+_DOCKER_PROBE_CACHE: Dict[str, Any] = {"ts": 0.0, "available": False, "reason": "unprobed"}
+_DOCKER_PROBE_TTL_SECONDS = 10.0
 
 BLOCKED_IMPORTS = {
     "os",
@@ -62,32 +68,86 @@ MAX_OUTPUT_CHARS = 8000
 MAX_STDIN_CHARS = 4000
 
 
+def reset_docker_probe_cache() -> None:
+    """Clear cached Docker availability probe (used in automated tests)."""
+    _DOCKER_PROBE_CACHE["ts"] = 0.0
+    _DOCKER_PROBE_CACHE["available"] = False
+    _DOCKER_PROBE_CACHE["reason"] = "unprobed"
+
+
+def check_docker_available() -> Dict[str, Any]:
+    """Actively verify that the Docker CLI exists AND the daemon responds."""
+    now = time.time()
+    if now - _DOCKER_PROBE_CACHE["ts"] < _DOCKER_PROBE_TTL_SECONDS:
+        return dict(_DOCKER_PROBE_CACHE)
+
+    if shutil.which("docker") is None:
+        result = {"ts": now, "available": False, "reason": "Docker CLI not found on PATH."}
+        _DOCKER_PROBE_CACHE.update(result)
+        return result
+
+    try:
+        proc = subprocess.run(
+            ["docker", "info", "--format", "{{.ServerVersion}}"],
+            capture_output=True,
+            text=True,
+            timeout=2.5,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            result = {"ts": now, "available": True, "reason": f"Docker daemon {proc.stdout.strip()} ready."}
+        else:
+            detail = (proc.stderr or proc.stdout or "daemon unreachable").strip().splitlines()[0][:120]
+            result = {"ts": now, "available": False, "reason": f"Docker daemon unavailable: {detail}"}
+    except Exception as exc:
+        result = {"ts": now, "available": False, "reason": f"Docker probe failed: {exc}"}
+
+    _DOCKER_PROBE_CACHE.update(result)
+    return result
+
+
 def get_sandbox_info() -> Dict[str, Any]:
-    """Return honest capability & isolation status for the configured execution backend."""
-    if SANDBOX_MODE == "remote" and REMOTE_SANDBOX_URL:
+    """Return honest, verified capability & isolation status for the configured execution backend."""
+    if SANDBOX_MODE == "remote":
+        if not REMOTE_SANDBOX_URL:
+            return {
+                "mode": "remote-misconfigured",
+                "is_hard_isolated": False,
+                "isolation_note": "SANDBOX_MODE=remote is set but REMOTE_SANDBOX_URL is empty.",
+            }
         return {
             "mode": "remote",
             "is_hard_isolated": True,
-            "isolation_note": "Executes inside configured external isolated sandbox service.",
+            "isolation_note": "Configured to execute inside external isolated sandbox service.",
         }
+
     if SANDBOX_MODE == "docker":
+        probe = check_docker_available()
+        if probe["available"]:
+            return {
+                "mode": "docker",
+                "is_hard_isolated": True,
+                "isolation_note": (
+                    f"Verified Docker isolation ({SANDBOX_DOCKER_IMAGE}): "
+                    "--network none, --cap-drop=ALL, no-new-privileges, 128 MB RAM, 0.5 CPU, read-only FS."
+                ),
+            }
         return {
-            "mode": "docker",
-            "is_hard_isolated": True,
-            "isolation_note": f"Executes inside isolated container ({SANDBOX_DOCKER_IMAGE}) with --network none, 128 MB RAM, 0.5 CPU, read-only FS.",
+            "mode": "docker-unavailable",
+            "is_hard_isolated": False,
+            "isolation_note": f"SANDBOX_MODE=docker configured, but Docker is unavailable: {probe['reason']}",
         }
+
     return {
         "mode": "local-restricted",
         "is_hard_isolated": False,
         "isolation_note": (
-            "Running in AST-guarded restricted subprocess fallback (timeout-bounded, dangerous imports blocked). "
-            "Set SANDBOX_MODE=docker or configure REMOTE_SANDBOX_URL for full OS container isolation."
+            "Running in AST-guarded restricted subprocess (timeout-bounded, dangerous imports blocked). "
+            "NOT a hard OS security boundary. Set SANDBOX_MODE=docker or REMOTE_SANDBOX_URL for full isolation."
         ),
     }
 
 
 def _format_error_summary(stderr: str) -> str:
-    """Produce a concise, beginner-readable summary from a Python traceback."""
     text = (stderr or "").strip()
     if not text:
         return ""
@@ -100,11 +160,11 @@ def _format_error_summary(stderr: str) -> str:
 
 
 def _validate_safe_python(code: str, allow_input: bool = False) -> str | None:
-    """AST guard preventing filesystem/network/process abuse in local fallback mode."""
+    """Best-effort AST guard for local-restricted mode (never treated as a hard security boundary)."""
     try:
         tree = ast.parse(code)
     except SyntaxError:
-        return None  # Let Python report exact syntax error nicely
+        return None
 
     blocked_calls = set(BLOCKED_CALLS)
     if not allow_input:
@@ -127,7 +187,6 @@ def _validate_safe_python(code: str, allow_input: bool = False) -> str | None:
 
 
 def _run_remote(code: str, stdin_data: str = "") -> Dict[str, Any]:
-    """Integration hook for an external isolated Python runner (e.g., Judge0 / Piston / custom microservice)."""
     start = time.perf_counter()
     headers = {"Content-Type": "application/json"}
     if REMOTE_SANDBOX_API_KEY:
@@ -155,14 +214,16 @@ def _run_remote(code: str, stdin_data: str = "") -> Dict[str, Any]:
             "is_hard_isolated": True,
         }
     except Exception as exc:
+        # Honest reporting: execution did NOT occur in an isolated sandbox
         return {
             "stdout": "",
             "stderr": f"Remote sandbox unavailable: {exc}",
             "exit_code": -1,
             "timed_out": False,
             "runtime_ms": round((time.perf_counter() - start) * 1000, 1),
-            "sandbox_mode": "remote",
-            "is_hard_isolated": True,
+            "sandbox_mode": "remote-unavailable",
+            "is_hard_isolated": False,
+            "http_status": 503,
         }
 
 
@@ -201,16 +262,12 @@ def _run_subprocess(script_path: Path, stdin_data: str = "") -> Dict[str, Any]:
         ]
         mode_used = "docker"
         is_hard_isolated = True
+        clean_env = {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "PATH": os.environ.get("PATH", "")}
     else:
         cmd = [sys.executable, "-I", "-u", str(script_path)]
         mode_used = "local-restricted"
         is_hard_isolated = False
-
-    import os as _os
-    # Strip host environment secrets from child processes (preserve PATH only for locating docker binary)
-    clean_env = {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"}
-    if SANDBOX_MODE == "docker":
-        clean_env["PATH"] = _os.environ.get("PATH", "")
+        clean_env = {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"}
 
     try:
         proc = subprocess.run(
@@ -223,6 +280,20 @@ def _run_subprocess(script_path: Path, stdin_data: str = "") -> Dict[str, Any]:
             env=clean_env,
         )
         elapsed_ms = round((time.perf_counter() - start) * 1000, 1)
+
+        # Docker daemon/engine startup failure codes (125: docker error, 126: permission/not exec, 127: not found)
+        if SANDBOX_MODE == "docker" and proc.returncode in (125, 126, 127):
+            return {
+                "stdout": "",
+                "stderr": f"Docker sandbox startup failed (exit {proc.returncode}): {(proc.stderr or proc.stdout).strip()[:400]}",
+                "exit_code": proc.returncode,
+                "timed_out": False,
+                "runtime_ms": elapsed_ms,
+                "sandbox_mode": "docker-startup-failed",
+                "is_hard_isolated": False,
+                "http_status": 503,
+            }
+
         return {
             "stdout": (proc.stdout or "")[:MAX_OUTPUT_CHARS],
             "stderr": (proc.stderr or "")[:MAX_OUTPUT_CHARS],
@@ -242,54 +313,87 @@ def _run_subprocess(script_path: Path, stdin_data: str = "") -> Dict[str, Any]:
             "sandbox_mode": mode_used,
             "is_hard_isolated": is_hard_isolated,
         }
-    except FileNotFoundError:
-        if SANDBOX_MODE == "docker":
-            try:
-                proc = subprocess.run(
-                    [sys.executable, "-I", "-u", str(script_path)],
-                    input=capped_stdin,
-                    capture_output=True,
-                    text=True,
-                    timeout=SANDBOX_TIMEOUT_SECONDS,
-                    cwd=str(script_path.parent),
-                )
-                return {
-                    "stdout": (proc.stdout or "")[:MAX_OUTPUT_CHARS],
-                    "stderr": (proc.stderr or "")[:MAX_OUTPUT_CHARS],
-                    "exit_code": proc.returncode,
-                    "timed_out": False,
-                    "runtime_ms": round((time.perf_counter() - start) * 1000, 1),
-                    "sandbox_mode": "local-restricted (docker unavailable)",
-                    "is_hard_isolated": False,
-                }
-            except subprocess.TimeoutExpired:
-                return {
-                    "stdout": "",
-                    "stderr": f"Execution timed out after {SANDBOX_TIMEOUT_SECONDS}s.",
-                    "exit_code": -1,
-                    "timed_out": True,
-                    "runtime_ms": round((time.perf_counter() - start) * 1000, 1),
-                    "sandbox_mode": "local-restricted (docker unavailable)",
-                    "is_hard_isolated": False,
-                }
-        raise
+    except FileNotFoundError as exc:
+        # NEVER silently fall back to local execution when docker mode is requested!
+        return {
+            "stdout": "",
+            "stderr": f"Docker sandbox unavailable — refusing silent fallback to local execution: {exc}",
+            "exit_code": -1,
+            "timed_out": False,
+            "runtime_ms": round((time.perf_counter() - start) * 1000, 1),
+            "sandbox_mode": "docker-unavailable",
+            "is_hard_isolated": False,
+            "http_status": 503,
+        }
 
 
 def _check_isolation_gate() -> Dict[str, Any] | None:
-    if REQUIRE_ISOLATED_SANDBOX and not get_sandbox_info()["is_hard_isolated"]:
+    info = get_sandbox_info()
+    if REQUIRE_ISOLATED_SANDBOX and not info["is_hard_isolated"]:
         return {
             "status": "Error",
             "stdout": "",
-            "stderr": "Isolated sandbox required in this environment. Configure SANDBOX_MODE=docker or REMOTE_SANDBOX_URL.",
+            "stderr": f"Isolated sandbox required in this environment. {info['isolation_note']}",
             "error_summary": "Isolated sandbox required (503).",
             "exit_code": -1,
             "timed_out": False,
             "runtime_ms": 0.0,
-            "sandbox_mode": "disabled-require-isolated",
+            "sandbox_mode": info["mode"],
+            "is_hard_isolated": False,
+            "http_status": 503,
+        }
+    if SANDBOX_MODE == "docker" and not info["is_hard_isolated"]:
+        return {
+            "status": "Error",
+            "stdout": "",
+            "stderr": f"Docker sandbox is unavailable — refusing fallback to local execution. {info['isolation_note']}",
+            "error_summary": "Docker sandbox unavailable (503).",
+            "exit_code": -1,
+            "timed_out": False,
+            "runtime_ms": 0.0,
+            "sandbox_mode": "docker-unavailable",
+            "is_hard_isolated": False,
+            "http_status": 503,
+        }
+    if SANDBOX_MODE == "remote" and not REMOTE_SANDBOX_URL:
+        return {
+            "status": "Error",
+            "stdout": "",
+            "stderr": "SANDBOX_MODE=remote is set but REMOTE_SANDBOX_URL is missing.",
+            "error_summary": "Remote sandbox misconfigured (503).",
+            "exit_code": -1,
+            "timed_out": False,
+            "runtime_ms": 0.0,
+            "sandbox_mode": "remote-misconfigured",
             "is_hard_isolated": False,
             "http_status": 503,
         }
     return None
+
+
+def _execute_with_semaphore(code: str, stdin_data: str = "", prefix: str = "cm_sandbox_") -> Dict[str, Any]:
+    acquired = _SANDBOX_SEMAPHORE.acquire(timeout=SANDBOX_QUEUE_TIMEOUT_SECONDS)
+    if not acquired:
+        info = get_sandbox_info()
+        return {
+            "stdout": "",
+            "stderr": "Sandbox busy — concurrency limit reached. Please retry shortly.",
+            "exit_code": -1,
+            "timed_out": False,
+            "runtime_ms": 0.0,
+            "sandbox_mode": info["mode"],
+            "is_hard_isolated": False,
+            "http_status": 429,
+        }
+    try:
+        if SANDBOX_MODE == "remote" and REMOTE_SANDBOX_URL:
+            return _run_remote(code, stdin_data=stdin_data)
+        with tempfile.TemporaryDirectory(prefix=prefix) as tmpdir:
+            script = Path(tmpdir) / "solution.py"
+            script.write_text(code, encoding="utf-8")
+            return _run_subprocess(script, stdin_data=stdin_data)
+    finally:
+        _SANDBOX_SEMAPHORE.release()
 
 
 def execute_python(code: str, stdin_data: str = "") -> Dict[str, Any]:
@@ -312,30 +416,7 @@ def execute_python(code: str, stdin_data: str = "") -> Dict[str, Any]:
             "is_hard_isolated": False,
         }
 
-    acquired = _SANDBOX_SEMAPHORE.acquire(timeout=2.0)
-    if not acquired:
-        return {
-            "status": "Error",
-            "stdout": "",
-            "stderr": "Sandbox busy — concurrency limit reached. Please retry shortly.",
-            "error_summary": "Sandbox concurrency limit reached.",
-            "exit_code": -1,
-            "timed_out": False,
-            "runtime_ms": 0.0,
-            "sandbox_mode": get_sandbox_info()["mode"],
-            "is_hard_isolated": get_sandbox_info()["is_hard_isolated"],
-        }
-    try:
-        if SANDBOX_MODE == "remote" and REMOTE_SANDBOX_URL:
-            res = _run_remote(code, stdin_data=stdin_data)
-        else:
-            with tempfile.TemporaryDirectory(prefix="cm_sandbox_") as tmpdir:
-                script = Path(tmpdir) / "solution.py"
-                script.write_text(code, encoding="utf-8")
-                res = _run_subprocess(script, stdin_data=stdin_data)
-    finally:
-        _SANDBOX_SEMAPHORE.release()
-
+    res = _execute_with_semaphore(code, stdin_data=stdin_data, prefix="cm_sandbox_")
     res["status"] = "Timeout" if res["timed_out"] else ("Passed" if res["exit_code"] == 0 else "Error")
     res["error_summary"] = _format_error_summary(res["stderr"])
     return res
@@ -380,13 +461,7 @@ def run_test_cases(code: str, test_cases: List[Dict[str, Any]]) -> Dict[str, Any
         + f"    print('{marker}' + _cm_json.dumps(_cm_out, default=str))\n"
     )
 
-    if SANDBOX_MODE == "remote" and REMOTE_SANDBOX_URL:
-        res = _run_remote(harness)
-    else:
-        with tempfile.TemporaryDirectory(prefix="cm_test_") as tmpdir:
-            script = Path(tmpdir) / "test_runner.py"
-            script.write_text(harness, encoding="utf-8")
-            res = _run_subprocess(script)
+    res = _execute_with_semaphore(harness, prefix="cm_test_")
 
     raw_stdout = res["stdout"]
     parsed_results: List[Dict[str, Any]] = []
@@ -415,7 +490,7 @@ def run_test_cases(code: str, test_cases: List[Dict[str, Any]]) -> Dict[str, Any
         status = "Failed"
 
     combined_err = (extra_err + ("\n" if extra_err and res["stderr"] else "") + res["stderr"]).strip()
-    return {
+    out: Dict[str, Any] = {
         "status": status,
         "passed": passed_count,
         "total": len(test_cases),
@@ -427,3 +502,6 @@ def run_test_cases(code: str, test_cases: List[Dict[str, Any]]) -> Dict[str, Any
         "sandbox_mode": res["sandbox_mode"],
         "is_hard_isolated": res.get("is_hard_isolated", False),
     }
+    if "http_status" in res:
+        out["http_status"] = res["http_status"]
+    return out

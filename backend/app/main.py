@@ -17,7 +17,6 @@ from .middleware import ProductionMiddleware
 from .config import (
     AI_PROVIDER,
     AUTH_SECRET_CONFIGURED,
-    DB_PROVIDER,
     FRONTEND_ORIGIN_REGEX,
     FRONTEND_ORIGINS,
     KNOWLEDGE_BASE_DIR,
@@ -58,11 +57,28 @@ app.add_middleware(
 async def unhandled_exception_handler(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"detail": "Internal server error."})
 
-# Initialize database (never silently fall back to SQLite when REQUIRE_PERSISTENT_DB=true)
+# Initialize database (never report Supabase active unless actually connected;
+# never silently fall back to SQLite when REQUIRE_PERSISTENT_DB=true)
+ACTIVE_DB_PROVIDER = "sqlite"
 if SUPABASE_CONFIGURED:
-    from .db_supabase import SupabaseDatabase
+    try:
+        from .db_supabase import SupabaseDatabase
 
-    db = SupabaseDatabase()
+        db = SupabaseDatabase()
+        ACTIVE_DB_PROVIDER = "supabase"
+    except Exception as exc:
+        if REQUIRE_PERSISTENT_DB:
+            raise RuntimeError(
+                f"REQUIRE_PERSISTENT_DB=true and Supabase connection failed: {exc}"
+            ) from exc
+        import logging as _logging
+
+        _logging.getLogger("codementor.db").warning(
+            "Supabase unavailable (%s); falling back to local SQLite because REQUIRE_PERSISTENT_DB=false.",
+            exc,
+        )
+        db = LocalDatabase()
+        ACTIVE_DB_PROVIDER = "sqlite"
 elif REQUIRE_PERSISTENT_DB:
     raise RuntimeError(
         "REQUIRE_PERSISTENT_DB=true but SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are not configured. "
@@ -70,6 +86,7 @@ elif REQUIRE_PERSISTENT_DB:
     )
 else:
     db = LocalDatabase()
+    ACTIVE_DB_PROVIDER = "sqlite"
 
 rag = LocalRAGEngine(KNOWLEDGE_BASE_DIR, writable_dir=WRITABLE_KB_DIR)
 recommender = ProblemRecommender()
@@ -279,12 +296,20 @@ def delete_account(authorization: Optional[str] = Header(default=None)) -> Dict[
 @app.get("/api/health")
 def health() -> Dict[str, Any]:
     sb = get_sandbox_info()
+    db_healthy = True
+    try:
+        db.health_check()
+    except Exception:
+        db_healthy = False
+        metrics.record_db_error()
     return {
-        "status": "ok",
+        "status": "ok" if db_healthy else "degraded",
         "service": "CodeMentor AI",
         "language_support": SUPPORTED_LANGUAGES,
         "ai_provider": AI_PROVIDER,
-        "db_provider": DB_PROVIDER,
+        "db_provider": ACTIVE_DB_PROVIDER,
+        "db_healthy": db_healthy,
+        "db_table_count": 9,
         "supabase_configured": SUPABASE_CONFIGURED,
         "auth_secret_configured": AUTH_SECRET_CONFIGURED,
         "sandbox_mode": sb["mode"],
@@ -636,8 +661,8 @@ def run_playground(
             raise HTTPException(status_code=404, detail="Problem not found.")
         res = run_test_cases(req.code, prob["test_cases"])
         metrics.record_sandbox(failed=res["status"] in {"Error", "Timeout"})
-        if res.get("http_status") == 503:
-            raise HTTPException(status_code=503, detail=res["stderr"])
+        if res.get("http_status") in (429, 503):
+            raise HTTPException(status_code=res["http_status"], detail=res["stderr"])
         db.record_submission(
             problem_id=prob["id"],
             problem_title=prob["title"],
@@ -656,8 +681,8 @@ def run_playground(
 
     res = execute_python(req.code, stdin_data=req.stdin)
     metrics.record_sandbox(failed=res["status"] in {"Error", "Timeout"})
-    if res.get("http_status") == 503:
-        raise HTTPException(status_code=503, detail=res["stderr"])
+    if res.get("http_status") in (429, 503):
+        raise HTTPException(status_code=res["http_status"], detail=res["stderr"])
     return res
 
 

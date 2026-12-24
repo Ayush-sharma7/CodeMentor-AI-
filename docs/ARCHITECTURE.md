@@ -120,7 +120,10 @@ erDiagram
 | **Secrets** | Stripped `env` | Stripped `env` | Stripped `env` |
 | **Concurrency** | `BoundedSemaphore(SANDBOX_MAX_CONCURRENCY)` | `BoundedSemaphore` | `BoundedSemaphore` |
 
-- Set **`REQUIRE_ISOLATED_SANDBOX=true`** in self-hosted production to fail closed with `503` instead of falling back to `local-restricted`.
+- **Fail-closed Docker behavior:** When `SANDBOX_MODE=docker`, `sandbox.py` probes `docker info` before reporting `is_hard_isolated: true` and **never** falls back to local Python execution. Missing Docker or startup exit codes `125`/`126`/`127` return HTTP `503` (`docker-unavailable` / `docker-startup-failed`).
+- **Concurrency & Queueing:** Both `execute_python` and `run_test_cases` share `_SANDBOX_SEMAPHORE` (`SANDBOX_MAX_CONCURRENCY`, queue timeout `SANDBOX_QUEUE_TIMEOUT_SECONDS`), returning HTTP `429` when full and releasing safely in `finally:`.
+- **Production Gates:** Set `REQUIRE_ISOLATED_SANDBOX=true` to refuse `local-restricted` execution with HTTP `503`, and set `REQUIRE_PERSISTENT_DB=true` to fail startup when Supabase credentials or connectivity are missing.
+- **Known Limitation:** Serverless platforms like Vercel cannot run a Docker daemon; attach `REMOTE_SANDBOX_URL` (`SANDBOX_MODE=remote`) or deploy the backend on Docker/Render to achieve hard OS isolation.
 
 ---
 

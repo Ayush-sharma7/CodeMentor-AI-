@@ -41,6 +41,11 @@ class LocalDatabase:
         finally:
             conn.close()
 
+    def health_check(self) -> bool:
+        with self._connect() as conn:
+            conn.execute("SELECT 1").fetchone()
+        return True
+
     def _init_schema(self) -> None:
         with self._connect() as conn:
             conn.executescript(

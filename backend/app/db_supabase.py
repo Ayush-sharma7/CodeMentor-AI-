@@ -40,7 +40,13 @@ class SupabaseDatabase:
             "Content-Type": "application/json",
             "Prefer": "return=representation",
         }
+        self.health_check()
         self._seed_problems()
+
+    def health_check(self) -> bool:
+        """Verify live PostgREST connectivity and table availability."""
+        self._req("GET", "users", params={"select": "id", "limit": 1})
+        return True
 
     def _req(self, method: str, table: str, params: Dict[str, Any] | None = None, json_body: Any = None, prefer: str | None = None) -> Any:
         headers = dict(self.headers)
@@ -245,6 +251,7 @@ class SupabaseDatabase:
             qacc = float(cur["quiz_accuracy"])
             mastery = min(100.0, round(0.6 * min(100.0, (sol / att) * 100.0) + 0.4 * qacc, 1))
             self._req("PATCH", "learning_progress", params={"id": f"eq.{cur['id']}"}, json_body={"problems_attempted": att, "problems_solved": sol, "mastery_score": mastery, "last_practiced_at": now}, prefer="return=minimal")
+        self._touch_streak(user_id)
         return {"id": sub_id, "status": status, "created_at": now}
 
     def get_recent_submissions(self, limit: int = 10, user_id: str = "demo-student") -> List[Dict[str, Any]]:
@@ -262,6 +269,7 @@ class SupabaseDatabase:
         self._req("POST", "quiz_results", json_body={"id": qid, "user_id": uid, "topic": topic, "difficulty": difficulty, "score": score, "total_questions": total_questions, "accuracy": accuracy, "answers": answers, "created_at": now}, prefer="return=minimal")
         if topic and topic != "Mixed":
             self.update_topic_quiz_accuracy(topic, accuracy, user_id=user_id)
+        self._touch_streak(user_id)
         return {"id": qid, "score": score, "total_questions": total_questions, "accuracy": accuracy, "created_at": now}
 
     def update_topic_quiz_accuracy(self, topic: str, accuracy: float, user_id: str = "demo-student") -> None:
@@ -276,6 +284,13 @@ class SupabaseDatabase:
             solve_ratio = min(100.0, (sol / att) * 100.0) if att else new_qacc
             mastery = min(100.0, round(0.55 * solve_ratio + 0.45 * new_qacc, 1))
             self._req("PATCH", "learning_progress", params={"id": f"eq.{cur['id']}"}, json_body={"quiz_accuracy": new_qacc, "mastery_score": mastery, "last_practiced_at": now}, prefer="return=minimal")
+        else:
+            self._req(
+                "POST",
+                "learning_progress",
+                json_body={"id": str(uuid.uuid4()), "user_id": uid, "topic": topic, "problems_attempted": 0, "problems_solved": 0, "quiz_accuracy": accuracy, "mastery_score": round(accuracy * 0.45, 1), "last_practiced_at": now},
+                prefer="return=minimal",
+            )
 
     def get_quiz_results(self, limit: int = 12, user_id: str = "demo-student") -> List[Dict[str, Any]]:
         return self._req("GET", "quiz_results", params={"user_id": f"eq.{_to_uuid(user_id)}", "order": "created_at.desc", "limit": limit, "select": "id,topic,difficulty,score,total_questions,accuracy,created_at"}) or []
@@ -301,6 +316,7 @@ class SupabaseDatabase:
         rows = self._req("PATCH", "interview_sessions", params={"id": f"eq.{session_id}", "user_id": f"eq.{_to_uuid(user_id)}"}, json_body={"user_answer": user_answer[:4000], "score": score, "verdict": verdict, "feedback": feedback, "evaluated_at": now}) or []
         if not rows:
             raise ValueError("Interview session not found.")
+        self._touch_streak(user_id)
         return rows[0]
 
     def get_interview_history(self, limit: int = 12, user_id: str = "demo-student") -> List[Dict[str, Any]]:
@@ -335,23 +351,71 @@ class SupabaseDatabase:
         self._req("POST", "feedback", json_body={"id": fid, "user_id": _to_uuid(user_id) if user_id and user_id != "demo-student" else None, "category": category, "rating": max(1, min(5, int(rating))), "message": message[:2000], "created_at": now}, prefer="return=minimal")
         return {"id": fid, "category": category, "rating": rating, "created_at": now}
 
-    def get_activity_chart(self, user_id: str = "demo-student", days: int = 7) -> List[Dict[str, Any]]:
+    def _touch_streak(self, user_id: str) -> None:
+        uid = _to_uuid(user_id)
+        rows = self._req("GET", "users", params={"id": f"eq.{uid}", "select": "current_streak,best_streak,last_active_date", "limit": 1}) or []
+        if not rows:
+            return
+        row = rows[0]
         today = datetime.now(timezone.utc).date()
-        return [
-            {"date": (today - timedelta(days=o)).isoformat(), "day": (today - timedelta(days=o)).strftime("%a"), "submissions": 0, "quizzes": 0, "ai_sessions": 0, "total": 0}
+        last_str = row.get("last_active_date")
+        cur = int(row.get("current_streak") or 0)
+        best = int(row.get("best_streak") or 0)
+        if last_str == today.isoformat():
+            new_cur = max(1, cur)
+        elif last_str == (today - timedelta(days=1)).isoformat():
+            new_cur = cur + 1
+        else:
+            new_cur = 1
+        self._req(
+            "PATCH",
+            "users",
+            params={"id": f"eq.{uid}"},
+            json_body={"current_streak": new_cur, "best_streak": max(best, new_cur), "last_active_date": today.isoformat()},
+            prefer="return=minimal",
+        )
+
+    def get_activity_chart(self, user_id: str = "demo-student", days: int = 7) -> List[Dict[str, Any]]:
+        uid = _to_uuid(user_id)
+        today = datetime.now(timezone.utc).date()
+        buckets = {
+            (today - timedelta(days=o)).isoformat(): {
+                "date": (today - timedelta(days=o)).isoformat(),
+                "day": (today - timedelta(days=o)).strftime("%a"),
+                "submissions": 0,
+                "quizzes": 0,
+                "ai_sessions": 0,
+                "total": 0,
+            }
             for o in range(days - 1, -1, -1)
-        ]
+        }
+        since_iso = (today - timedelta(days=days - 1)).isoformat()
+        for tbl, field in (("submissions", "submissions"), ("quiz_results", "quizzes"), ("ai_history", "ai_sessions")):
+            rows = self._req("GET", tbl, params={"user_id": f"eq.{uid}", "created_at": f"gte.{since_iso}", "select": "created_at"}) or []
+            for r in rows:
+                d_key = str(r.get("created_at", ""))[:10]
+                if d_key in buckets:
+                    buckets[d_key][field] += 1
+                    buckets[d_key]["total"] += 1
+        return list(buckets.values())
 
     def get_dashboard_summary(self, user_id: str = "demo-student") -> Dict[str, Any]:
         user = self.get_user(user_id)
         progress = self.get_progress(user_id)
         submissions = self.get_recent_submissions(limit=10, user_id=user_id)
         quizzes = self.get_quiz_results(limit=20, user_id=user_id)
+        interviews = self.get_interview_history(limit=50, user_id=user_id)
+        interviews_completed = sum(1 for i in interviews if i.get("evaluated_at"))
         total_solved = sum(int(p["problems_solved"]) for p in progress)
         total_attempted = sum(int(p["problems_attempted"]) for p in progress)
         coding_accuracy = round((total_solved / total_attempted) * 100.0, 1) if total_attempted else 0.0
         avg_quiz_accuracy = round(sum(float(q["accuracy"]) for q in quizzes) / len(quizzes), 1) if quizzes else 0.0
         overall_progress = round(sum(float(p["mastery_score"]) for p in progress) / len(progress), 1) if progress else 0.0
+        recently_studied = sorted(
+            [p for p in progress if int(p["problems_attempted"]) > 0 or float(p["quiz_accuracy"]) > 0],
+            key=lambda x: str(x.get("last_practiced_at", "")),
+            reverse=True,
+        )[:4]
         return {
             "user": user,
             "stats": {
@@ -360,7 +424,7 @@ class SupabaseDatabase:
                 "coding_accuracy": coding_accuracy,
                 "quizzes_completed": len(quizzes),
                 "quiz_accuracy": avg_quiz_accuracy,
-                "interviews_completed": 0,
+                "interviews_completed": interviews_completed,
                 "snippets_count": len(self.list_snippets(user_id=user_id)),
                 "overall_progress": overall_progress,
                 "current_streak": user.get("current_streak", 0),
@@ -368,7 +432,7 @@ class SupabaseDatabase:
                 "ai_sessions": len(self.get_ai_history(limit=50, user_id=user_id)),
             },
             "progress": progress,
-            "recently_studied_topics": progress[:4],
+            "recently_studied_topics": recently_studied,
             "activity_chart": self.get_activity_chart(user_id=user_id),
             "recent_submissions": submissions,
             "quiz_results": quizzes[:10],

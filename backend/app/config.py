@@ -30,6 +30,7 @@ SANDBOX_MODE = os.getenv("SANDBOX_MODE", "local").strip().lower()
 SANDBOX_TIMEOUT_SECONDS = int(os.getenv("SANDBOX_TIMEOUT_SECONDS", "4"))
 SANDBOX_DOCKER_IMAGE = os.getenv("SANDBOX_DOCKER_IMAGE", "codementor-sandbox:latest").strip()
 SANDBOX_MAX_CONCURRENCY = int(os.getenv("SANDBOX_MAX_CONCURRENCY", "4"))
+SANDBOX_QUEUE_TIMEOUT_SECONDS = float(os.getenv("SANDBOX_QUEUE_TIMEOUT_SECONDS", "2.0"))
 REQUIRE_ISOLATED_SANDBOX = os.getenv("REQUIRE_ISOLATED_SANDBOX", "false").strip().lower() == "true"
 REMOTE_SANDBOX_URL = os.getenv("REMOTE_SANDBOX_URL", "").strip()
 REMOTE_SANDBOX_API_KEY = os.getenv("REMOTE_SANDBOX_API_KEY", "").strip()
