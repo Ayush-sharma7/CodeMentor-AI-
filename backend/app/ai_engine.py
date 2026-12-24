@@ -1,0 +1,512 @@
+from __future__ import annotations
+
+import json
+import re
+import time
+import warnings
+from typing import Any, Dict, List
+
+from .analyzer import analyze_code
+from .config import GEMINI_API_KEY, GEMINI_MODEL
+from .rag import LocalRAGEngine
+
+_GENAI_V2 = False
+_GENAI_AVAILABLE = False
+genai = None
+try:
+    from google import genai as genai_v2  # type: ignore
+
+    genai = genai_v2
+    _GENAI_V2 = True
+    _GENAI_AVAILABLE = True
+except Exception:
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", FutureWarning)
+            import google.generativeai as genai_legacy  # type: ignore
+
+        genai = genai_legacy
+        _GENAI_AVAILABLE = True
+    except Exception:
+        genai = None
+        _GENAI_AVAILABLE = False
+
+
+def _detect_nlp_intent(text: str, requested_mode: str) -> Dict[str, Any]:
+    lower = text.lower()
+    keywords = []
+    if any(w in lower for w in ("error", "bug", "fix", "wrong", "crash", "infinite", "exception", "fail")):
+        keywords.append("debugging")
+    if any(w in lower for w in ("fast", "slow", "optimiz", "complex", "big-o", "time", "space", "o(n")):
+        keywords.append("optimization")
+    if any(w in lower for w in ("explain", "understand", "walkthrough", "line", "how does")):
+        keywords.append("explanation")
+    if any(w in lower for w in ("test", "edge case", "boundary", "corner")):
+        keywords.append("testing")
+    if any(w in lower for w in ("write", "generate", "create", "implement", "build")):
+        keywords.append("generation")
+    return {
+        "mode": requested_mode,
+        "detected_signals": keywords or [requested_mode],
+        "token_count": len(re.findall(r"\w+", text)),
+    }
+
+
+def _smart_code_fix(code: str, analysis: Dict[str, Any]) -> str:
+    fixed = code
+    if re.search(r"\bleft\s*=\s*mid\b(?!\s*\+\s*1)", fixed):
+        fixed = re.sub(r"\bleft\s*=\s*mid\b(?!\s*\+\s*1)", "left = mid + 1", fixed)
+    if re.search(r"\bright\s*=\s*mid\b(?!\s*-\s*1)", fixed):
+        fixed = re.sub(r"\bright\s*=\s*mid\b(?!\s*-\s*1)", "right = mid - 1", fixed)
+
+    # Generic mutable default list fix (e.g., def f(a, items=[]):)
+    mut_match = re.search(r"(def\s+\w+\([^)]*?(\w+)\s*=\s*\[\][^)]*\):)", fixed)
+    if mut_match:
+        sig, param = mut_match.group(1), mut_match.group(2)
+        new_sig = re.sub(rf"\b{re.escape(param)}\s*=\s*\[\]", f"{param}=None", sig)
+        fixed = fixed.replace(sig, f"{new_sig}\n    if {param} is None:\n        {param} = []", 1)
+
+    if "msg = ''" in fixed and "msg += h + ', '" in fixed:
+        fixed = fixed.replace(
+            "    msg = ''\n    for h in history:\n        msg += h + ', '\n    return msg",
+            "    return ', '.join(history)",
+        )
+    if "for i in range(len(nums)):" in fixed and "for j in range(i + 1, len(nums)):" in fixed and "target" in fixed:
+        fixed = (
+            "def two_sum(nums, target):\n"
+            "    seen = {}\n"
+            "    for i, num in enumerate(nums):\n"
+            "        need = target - num\n"
+            "        if need in seen:\n"
+            "            return [seen[need], i]\n"
+            "        seen[num] = i\n"
+            "    return []\n\n"
+            "print(two_sum([2, 7, 11, 15], 9))\n"
+        )
+    if "def fib(n):" in fixed and "lru_cache" not in fixed:
+        fixed = (
+            "from functools import lru_cache\n\n"
+            "@lru_cache(maxsize=None)\n"
+            "def fib(n):\n"
+            "    if n <= 1:\n"
+            "        return n\n"
+            "    return fib(n - 1) + fib(n - 2)\n\n"
+            "print(fib(10))\n"
+        )
+    return fixed
+
+
+def _smart_generate_code(prompt: str) -> Dict[str, Any]:
+    lower = prompt.lower()
+    if "palindrome" in lower:
+        code = (
+            "def is_palindrome(s: str) -> bool:\n"
+            "    left, right = 0, len(s) - 1\n"
+            "    while left < right:\n"
+            "        while left < right and not s[left].isalnum():\n"
+            "            left += 1\n"
+            "        while left < right and not s[right].isalnum():\n"
+            "            right -= 1\n"
+            "        if s[left].lower() != s[right].lower():\n"
+            "            return False\n"
+            "        left += 1\n"
+            "        right -= 1\n"
+            "    return True\n\n"
+            'print(is_palindrome("A man, a plan, a canal: Panama"))\n'
+        )
+        return {"code": code, "complexity": "Time: O(n) | Space: O(1)", "explanation": "Uses opposite-end Two Pointers skipping non-alphanumeric characters."}
+    if "binary search" in lower:
+        code = (
+            "def binary_search(nums: list[int], target: int) -> int:\n"
+            "    left, right = 0, len(nums) - 1\n"
+            "    while left <= right:\n"
+            "        mid = left + (right - left) // 2\n"
+            "        if nums[mid] == target:\n"
+            "            return mid\n"
+            "        elif nums[mid] < target:\n"
+            "            left = mid + 1\n"
+            "        else:\n"
+            "            right = mid - 1\n"
+            "    return -1\n\n"
+            "print(binary_search([1, 3, 5, 7, 9], 7))\n"
+        )
+        return {"code": code, "complexity": "Time: O(log n) | Space: O(1)", "explanation": "Halves the sorted search space every iteration with safe `mid ± 1` updates."}
+    if "fibonacci" in lower or "fib" in lower:
+        code = (
+            "def fibonacci(n: int) -> int:\n"
+            "    if n <= 1:\n"
+            "        return n\n"
+            "    a, b = 0, 1\n"
+            "    for _ in range(2, n + 1):\n"
+            "        a, b = b, a + b\n"
+            "    return b\n\n"
+            "print(fibonacci(10))\n"
+        )
+        return {"code": code, "complexity": "Time: O(n) | Space: O(1)", "explanation": "Space-optimized bottom-up Dynamic Programming with rolling variables."}
+    if "prime" in lower:
+        code = (
+            "def is_prime(n: int) -> bool:\n"
+            "    if n < 2:\n"
+            "        return False\n"
+            "    if n in (2, 3):\n"
+            "        return True\n"
+            "    if n % 2 == 0 or n % 3 == 0:\n"
+            "        return False\n"
+            "    i = 5\n"
+            "    while i * i <= n:\n"
+            "        if n % i == 0 or n % (i + 2) == 0:\n"
+            "            return False\n"
+            "        i += 6\n"
+            "    return True\n\n"
+            "print([x for x in range(20) if is_prime(x)])\n"
+        )
+        return {"code": code, "complexity": "Time: O(sqrt(n)) | Space: O(1)", "explanation": "Checks divisibility only up to sqrt(n) using the 6k ± 1 optimization."}
+    if "two sum" in lower or "pair" in lower:
+        code = (
+            "def two_sum(nums: list[int], target: int) -> list[int]:\n"
+            "    seen = {}\n"
+            "    for i, num in enumerate(nums):\n"
+            "        need = target - num\n"
+            "        if need in seen:\n"
+            "            return [seen[need], i]\n"
+            "        seen[num] = i\n"
+            "    return []\n\n"
+            "print(two_sum([2, 7, 11, 15], 9))\n"
+        )
+        return {"code": code, "complexity": "Time: O(n) | Space: O(n)", "explanation": "Single-pass HashMap complement lookup."}
+
+    code = (
+        f"# Generated scaffold for: {prompt.strip()[:80]}\n"
+        "def solve(data):\n"
+        "    if not data:\n"
+        "        return None\n"
+        "    result = []\n"
+        "    for item in data:\n"
+        "        # Apply problem-specific logic here\n"
+        "        result.append(item)\n"
+        "    return result\n\n"
+        "print(solve([1, 2, 3]))\n"
+    )
+    return {
+        "code": code,
+        "complexity": "Time: O(n) | Space: O(n)",
+        "explanation": "Created a clean Python starter scaffold with an empty-input guard. Connect `GEMINI_API_KEY` in `backend/.env` for arbitrary prompt-to-code generation.",
+    }
+
+
+def _generate_edge_test_cases(code: str, analysis: Dict[str, Any]) -> List[Dict[str, str]]:
+    lower = code.lower()
+    cases = [
+        {"name": "Empty Input", "input": "[] or ''", "focus": "Ensure no IndexError or ZeroDivisionError on empty inputs."},
+        {"name": "Single Element", "input": "[42] or 'a'", "focus": "Verify loop bounds and base cases handle length 1."},
+    ]
+    if "target" in lower and "mid" in lower:
+        cases.extend(
+            [
+                {"name": "Target Missing (Between Elements)", "input": "nums=[1,3,5,7,9], target=8", "focus": "Catches infinite loop when `left = mid` / `right = mid`."},
+                {"name": "Target at First Index", "input": "nums=[1,3,5,7,9], target=1", "focus": "Boundary check on left pointer."},
+                {"name": "Target at Last Index", "input": "nums=[1,3,5,7,9], target=9", "focus": "Boundary check on right pointer."},
+            ]
+        )
+    elif "nums" in lower and "target" in lower:
+        cases.extend(
+            [
+                {"name": "Duplicate Values", "input": "nums=[3, 3], target=6", "focus": "Make sure an element is not paired with itself."},
+                {"name": "Negative Numbers", "input": "nums=[-3, 4, 3, 90], target=0", "focus": "Ensure negative integers work without assumptions."},
+                {"name": "No Valid Pair", "input": "nums=[1, 2, 3], target=10", "focus": "Return empty list cleanly instead of crashing."},
+            ]
+        )
+    elif "fib" in lower or analysis.get("recursive_functions"):
+        cases.extend(
+            [
+                {"name": "Base Case n = 0", "input": "n=0", "focus": "Confirm recursion terminates immediately."},
+                {"name": "Base Case n = 1", "input": "n=1", "focus": "Confirm second base case matches spec."},
+                {"name": "Large n Performance", "input": "n=35", "focus": "Exposes exponential O(2ⁿ) recursion without memoization."},
+            ]
+        )
+    else:
+        cases.extend(
+            [
+                {"name": "Duplicate Elements", "input": "[5, 5, 5, 5]", "focus": "Checks handling of repeated values."},
+                {"name": "Negative / Mixed Signs", "input": "[-10, 0, 10]", "focus": "Checks comparisons and sign logic."},
+                {"name": "Large Input Stress Test", "input": "list(range(10000))", "focus": "Verifies O(n) / O(n log n) scalability."},
+            ]
+        )
+    return cases
+
+
+class AIMentorEngine:
+    def __init__(self, rag: LocalRAGEngine) -> None:
+        self.rag = rag
+        self.use_gemini = bool(GEMINI_API_KEY and _GENAI_AVAILABLE)
+        self._client = None
+        if self.use_gemini:
+            if _GENAI_V2:
+                self._client = genai.Client(api_key=GEMINI_API_KEY)
+            else:
+                genai.configure(api_key=GEMINI_API_KEY)
+
+    def _call_gemini(self, prompt: str) -> str | None:
+        if not self.use_gemini:
+            return None
+        try:
+            if _GENAI_V2 and self._client is not None:
+                resp = self._client.models.generate_content(model=GEMINI_MODEL, contents=prompt)
+                return getattr(resp, "text", None)
+            model = genai.GenerativeModel(GEMINI_MODEL)
+            resp = model.generate_content(prompt)
+            return getattr(resp, "text", None)
+        except Exception:
+            return None
+
+    def run(
+        self,
+        mode: str,
+        code: str = "",
+        prompt: str = "",
+        language: str = "python",
+        error_output: str = "",
+    ) -> Dict[str, Any]:
+        trace: List[Dict[str, Any]] = []
+
+        # Step 1: NLP Intent Analysis
+        t0 = time.perf_counter()
+        nlp = _detect_nlp_intent(f"{prompt}\n{error_output}\n{code}", mode)
+        trace.append(
+            {
+                "step": "NLP Intent Classifier",
+                "status": "done",
+                "detail": f"Mode={mode}, signals={', '.join(nlp['detected_signals'])}, tokens={nlp['token_count']}",
+                "ms": round((time.perf_counter() - t0) * 1000, 1),
+            }
+        )
+
+        # Step 2: Static Code Analysis (AST)
+        t1 = time.perf_counter()
+        analysis = analyze_code(code, language=language) if code.strip() else {
+            "language": language,
+            "estimated_time_complexity": "N/A",
+            "estimated_space_complexity": "N/A",
+            "detected_topics": ["Algorithms"],
+            "findings": [],
+            "line_explanations": [],
+            "syntax_error": None,
+            "max_loop_depth": 0,
+            "functions": [],
+            "recursive_functions": [],
+        }
+        trace.append(
+            {
+                "step": "AST Static Code Analyzer",
+                "status": "done",
+                "detail": f"Topics={', '.join(analysis['detected_topics'])}, Complexity={analysis['estimated_time_complexity']}, Findings={len(analysis['findings'])}",
+                "ms": round((time.perf_counter() - t1) * 1000, 1),
+            }
+        )
+
+        # Step 3: RAG Retrieval from Knowledge Base
+        t2 = time.perf_counter()
+        rag_query = " ".join(
+            [
+                mode,
+                prompt,
+                error_output,
+                " ".join(analysis.get("detected_topics", [])),
+                " ".join(f["category"] for f in analysis.get("findings", [])),
+                code[:400],
+            ]
+        )
+        rag_sources = self.rag.retrieve(rag_query, top_k=3)
+        trace.append(
+            {
+                "step": "Knowledge Base RAG Retrieval",
+                "status": "done",
+                "detail": f"Retrieved {len(rag_sources)} relevant guide sections from {len(self.rag.list_documents())} docs",
+                "ms": round((time.perf_counter() - t2) * 1000, 1),
+            }
+        )
+
+        # Step 4: Mentor Response Generation (Gemini or Smart Demo Fallback)
+        t3 = time.perf_counter()
+        provider = "demo"
+        result = self._build_fallback_response(mode, code, prompt, error_output, analysis, rag_sources)
+
+        if self.use_gemini:
+            rag_context = "\n\n".join(f"[{r['source']} - {r['title']}]\n{r['content']}" for r in rag_sources)
+            gemini_prompt = (
+                "You are CodeMentor AI, a friendly, Socratic coding tutor for beginners.\n"
+                f"Task mode: {mode}\nLanguage: {language}\nUser question: {prompt}\n"
+                f"Runtime error (if any): {error_output}\n"
+                f"Static analysis findings: {json.dumps(analysis.get('findings', []))}\n"
+                f"Relevant knowledge base context (RAG):\n{rag_context}\n\n"
+                f"Code:\n```{language}\n{code}\n```\n\n"
+                "Respond with valid JSON ONLY using these keys:\n"
+                '{"summary": "...", "mentor_note": "...", "hints": ["Level 1 nudge", "Level 2 concept", "Level 3 pinpoint"], '
+                '"optimized_complexity": {"time": "...", "space": "..."}, "improved_code": "..."}'
+            )
+            raw = self._call_gemini(gemini_prompt)
+            if raw:
+                parsed = self._extract_json(raw)
+                if parsed:
+                    provider = "gemini"
+                    for key in ("summary", "mentor_note", "hints", "optimized_complexity", "improved_code"):
+                        if parsed.get(key):
+                            result[key] = parsed[key]
+
+        trace.append(
+            {
+                "step": "Socratic Mentor Synthesis",
+                "status": "done",
+                "detail": f"Generated via {'Google Gemini (' + GEMINI_MODEL + ')' if provider == 'gemini' else 'Built-in Smart AIML Engine'}",
+                "ms": round((time.perf_counter() - t3) * 1000, 1),
+            }
+        )
+
+        result.update(
+            {
+                "mode": mode,
+                "language": language,
+                "provider": provider,
+                "nlp": nlp,
+                "analysis": analysis,
+                "rag_sources": rag_sources,
+                "agent_trace": trace,
+            }
+        )
+        return result
+
+    def _extract_json(self, raw: str) -> Dict[str, Any] | None:
+        cleaned = raw.strip()
+        if cleaned.startswith("```"):
+            cleaned = re.sub(r"^```(?:json)?", "", cleaned).strip()
+            cleaned = re.sub(r"```$", "", cleaned).strip()
+        try:
+            return json.loads(cleaned)
+        except Exception:
+            match = re.search(r"\{.*\}", cleaned, re.DOTALL)
+            if match:
+                try:
+                    return json.loads(match.group(0))
+                except Exception:
+                    return None
+        return None
+
+    def _build_fallback_response(
+        self,
+        mode: str,
+        code: str,
+        prompt: str,
+        error_output: str,
+        analysis: Dict[str, Any],
+        rag_sources: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        findings = analysis.get("findings", [])
+        topics = ", ".join(analysis.get("detected_topics", ["Programming"]))
+        est_t = analysis.get("estimated_time_complexity", "O(1)")
+        est_s = analysis.get("estimated_space_complexity", "O(1)")
+        improved_code = _smart_code_fix(code, analysis)
+        test_cases = _generate_edge_test_cases(code, analysis)
+
+        if mode == "generate":
+            gen = _smart_generate_code(prompt or code)
+            return {
+                "summary": f"Generated a clean solution for your prompt. {gen['explanation']}",
+                "mentor_note": "Read through the code line by line and test edge cases in the Code Playground before moving on.",
+                "hints": [
+                    "First clarify input constraints and empty-input behavior.",
+                    "Pick the simplest data structure that keeps lookups efficient.",
+                    "Trace the algorithm on a small 3-element example by hand.",
+                ],
+                "improved_code": gen["code"],
+                "current_complexity": {"time": "Prompt", "space": "Prompt"},
+                "optimized_complexity": {
+                    "time": gen["complexity"].split("|")[0].replace("Time:", "").strip(),
+                    "space": gen["complexity"].split("|")[1].replace("Space:", "").strip(),
+                },
+                "test_cases": test_cases,
+            }
+
+        if mode == "explain":
+            summary = (
+                f"This snippet covers **{topics}** with estimated complexity **{est_t} time** and **{est_s} space**. "
+                f"It has {analysis.get('code_lines', 0)} active lines and max loop nesting depth of {analysis.get('max_loop_depth', 0)}."
+            )
+            hints = [
+                f"Start by identifying the main goal of the function(s): {', '.join(analysis.get('functions') or ['top-level script'])}.",
+                "Watch how the loop or recursion shrinks the problem size each step.",
+                "Notice which data structures trade extra memory for faster lookups.",
+            ]
+        elif mode == "debug":
+            if findings:
+                top = findings[0]
+                summary = f"Detected **{len(findings)} issue(s)** — primary culprit on line {top['line']}: **{top['category']}**. {top['message']}"
+                hints = [
+                    f"Look closely around **line {top['line']}** — what happens when the input hits a boundary or misses the target?",
+                    f"Concept check ({top['category']}): {top['message']}",
+                    f"Targeted fix: {top['fix']}",
+                ]
+            elif error_output.strip():
+                summary = f"Runtime error captured: `{error_output.strip().splitlines()[-1]}`."
+                hints = [
+                    "Read the very last line of the traceback — Python tells you the exact error type.",
+                    "Check variable types, list bounds, and dictionary keys right before the failing line.",
+                    "Test your function with the smallest possible input (empty list or 1 element).",
+                ]
+            else:
+                summary = "No static syntax or pattern bugs found! Try running the code with edge-case test inputs to verify logic."
+                hints = [
+                    "Trace a boundary case (empty input, missing target, duplicates).",
+                    "Verify the return statement runs after the loop finishes, not prematurely.",
+                    "Use the Generate Test Cases mode to stress-test your logic.",
+                ]
+        elif mode == "optimize":
+            opt_time = "O(n)" if est_t in {"O(n^2)", "O(2^n)", "O(n^3)"} else est_t
+            opt_space = "O(n)" if est_t in {"O(n^2)", "O(2^n)"} else est_s
+            summary = (
+                f"Current estimated complexity: **{est_t} time / {est_s} space**. "
+                + (
+                    f"Target improvement: **{opt_time} time / {opt_space} space** by eliminating redundant work (nested loops, unmemoized recursion, or O(n) operations inside loops)."
+                    if opt_time != est_t
+                    else "Your algorithm is already near-optimal asymptotically! Check micro-optimizations like early exits or built-ins."
+                )
+            )
+            hints = [
+                "Ask: what calculation am I repeating inside my loop or recursion?",
+                "Can a HashMap/Set replace an inner search loop, or can memoization cache repeated calls?",
+                "Compare your current code with the suggested optimized version below.",
+            ]
+        elif mode == "testcases":
+            summary = f"Generated **{len(test_cases)} high-value test & edge cases** targeting {topics}."
+            hints = [
+                "Always include empty, single-element, and boundary inputs first.",
+                "Add a test where the target is missing or impossible.",
+                "Include a stress test to catch O(n²) or O(2ⁿ) slowdowns.",
+            ]
+        else:  # mentor
+            summary = (
+                f"Let's think through this step by step! Your code touches **{topics}** ({est_t} time). "
+                "Instead of jumping straight to the answer, unlock each hint level below."
+            )
+            hints = [
+                "What invariant stays true at the start of every loop iteration?",
+                f"Review the retrieved guide: {rag_sources[0]['title']}" if rag_sources else "Draw a 4-element input and trace variables manually.",
+                findings[0]["fix"] if findings else "Try changing one edge case in the Playground to test your assumption.",
+            ]
+
+        opt_t = "O(n)" if est_t in {"O(n^2)", "O(2^n)", "O(n^3)"} else est_t
+        opt_s = "O(n)" if est_t in {"O(n^2)", "O(2^n)"} else est_s
+        if "join(" in improved_code and "msg +=" in code:
+            opt_t = "O(n)"
+        return {
+            "summary": summary,
+            "mentor_note": (
+                f"RAG Context Used: '{rag_sources[0]['title']}' ({rag_sources[0]['source']})"
+                if rag_sources
+                else "Tip: Ask follow-up questions or switch to Playground to verify your fix live."
+            ),
+            "hints": hints,
+            "improved_code": improved_code if improved_code != code else None,
+            "current_complexity": {"time": est_t, "space": est_s},
+            "optimized_complexity": {"time": opt_t, "space": opt_s},
+            "test_cases": test_cases,
+        }

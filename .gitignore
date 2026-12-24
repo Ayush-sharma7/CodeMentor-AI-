@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.env
+frontend/.env.local
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+backend/.env
+backend/codementor.db
+backend/codementor.db-journal
+
+# Nested duplicate empty repo directory
+CodeMentor-AI/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

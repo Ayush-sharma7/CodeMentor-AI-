@@ -1,0 +1,492 @@
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, List
+
+from .config import SQLITE_DB_PATH
+from .dsa_data import DSA_PROBLEMS, DSA_TOPICS
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class LocalDatabase:
+    """SQLite database mirroring the exact 6-table Supabase PostgreSQL schema."""
+
+    def __init__(self, db_path: Path | None = None) -> None:
+        env_override = os.getenv("SQLITE_DB_PATH", "").strip()
+        self.db_path = db_path or (Path(env_override) if env_override else SQLITE_DB_PATH)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+        self._seed_if_empty()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path))
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS users (
+                    id TEXT PRIMARY KEY,
+                    email TEXT UNIQUE NOT NULL,
+                    full_name TEXT NOT NULL,
+                    skill_level TEXT NOT NULL DEFAULT 'Beginner',
+                    current_streak INTEGER NOT NULL DEFAULT 0,
+                    best_streak INTEGER NOT NULL DEFAULT 0,
+                    last_active_date TEXT,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS problems (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    topic TEXT NOT NULL,
+                    difficulty TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    constraints TEXT,
+                    examples TEXT NOT NULL,
+                    hints TEXT NOT NULL,
+                    starter_code TEXT NOT NULL,
+                    solution_code TEXT NOT NULL,
+                    solution_explanation TEXT NOT NULL,
+                    time_complexity TEXT,
+                    space_complexity TEXT,
+                    test_cases TEXT NOT NULL,
+                    tags TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS submissions (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    problem_id TEXT,
+                    problem_title TEXT,
+                    topic TEXT,
+                    language TEXT NOT NULL,
+                    code TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    passed_tests INTEGER NOT NULL DEFAULT 0,
+                    total_tests INTEGER NOT NULL DEFAULT 0,
+                    runtime_ms REAL DEFAULT 0,
+                    stdout TEXT DEFAULT '',
+                    stderr TEXT DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS learning_progress (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    topic TEXT NOT NULL,
+                    problems_attempted INTEGER NOT NULL DEFAULT 0,
+                    problems_solved INTEGER NOT NULL DEFAULT 0,
+                    quiz_accuracy REAL NOT NULL DEFAULT 0,
+                    mastery_score REAL NOT NULL DEFAULT 0,
+                    last_practiced_at TEXT NOT NULL,
+                    UNIQUE(user_id, topic)
+                );
+
+                CREATE TABLE IF NOT EXISTS quiz_results (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    topic TEXT NOT NULL,
+                    difficulty TEXT NOT NULL,
+                    score INTEGER NOT NULL,
+                    total_questions INTEGER NOT NULL,
+                    accuracy REAL NOT NULL,
+                    answers TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS ai_history (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    prompt_or_code TEXT NOT NULL,
+                    language TEXT NOT NULL,
+                    response TEXT NOT NULL,
+                    rag_sources TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+
+    def _seed_if_empty(self) -> None:
+        with self._connect() as conn:
+            # Always upsert curated DSA problems
+            for p in DSA_PROBLEMS:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO problems
+                    (id, title, topic, difficulty, description, constraints, examples, hints,
+                     starter_code, solution_code, solution_explanation, time_complexity,
+                     space_complexity, test_cases, tags)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        p["id"],
+                        p["title"],
+                        p["topic"],
+                        p["difficulty"],
+                        p["description"],
+                        p["constraints"],
+                        json.dumps(p["examples"]),
+                        json.dumps(p["hints"]),
+                        p["starter_code"],
+                        p["solution_code"],
+                        p["solution_explanation"],
+                        p["time_complexity"],
+                        p["space_complexity"],
+                        json.dumps(p["test_cases"]),
+                        json.dumps(p["tags"]),
+                    ),
+                )
+
+            existing = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+            if existing > 0:
+                return
+
+            user_id = "demo-student"
+            now = datetime.now(timezone.utc)
+            conn.execute(
+                """
+                INSERT INTO users (id, email, full_name, skill_level, current_streak, best_streak, last_active_date, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (user_id, "student@codementor.ai", "Aarav Sharma", "Intermediate", 6, 11, now.date().isoformat(), now.isoformat()),
+            )
+
+            starter_progress = {
+                "Arrays": (5, 4, 85.0, 82.0),
+                "Strings": (4, 3, 78.0, 74.0),
+                "HashMap": (4, 3, 80.0, 76.0),
+                "Two Pointers": (3, 2, 70.0, 64.0),
+                "Sliding Window": (3, 1, 55.0, 42.0),
+                "Linked Lists": (2, 1, 60.0, 48.0),
+                "Stack and Queue": (2, 2, 80.0, 71.0),
+                "Trees": (2, 1, 50.0, 38.0),
+                "Graphs": (1, 0, 40.0, 22.0),
+                "Dynamic Programming": (2, 0, 35.0, 24.0),
+            }
+            for topic in DSA_TOPICS:
+                t_name = topic["name"]
+                att, sol, qacc, mastery = starter_progress.get(t_name, (0, 0, 0.0, 0.0))
+                conn.execute(
+                    """
+                    INSERT INTO learning_progress
+                    (id, user_id, topic, problems_attempted, problems_solved, quiz_accuracy, mastery_score, last_practiced_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (str(uuid.uuid4()), user_id, t_name, att, sol, qacc, mastery, (now - timedelta(days=1)).isoformat()),
+                )
+
+            starter_subs = [
+                ("binary-search", "Binary Search", "Arrays", "Passed", 3, 3, 42.1, 1),
+                ("two-sum", "Two Sum", "HashMap", "Passed", 3, 3, 38.4, 2),
+                ("longest-unique-substring", "Longest Substring Without Repeating Characters", "Sliding Window", "Failed", 2, 4, 51.0, 3),
+                ("valid-parentheses", "Valid Parentheses", "Stack and Queue", "Passed", 4, 4, 35.2, 4),
+                ("coin-change", "Coin Change (Min Coins)", "Dynamic Programming", "Error", 0, 3, 48.6, 5),
+            ]
+            for pid, title, topic, status, passed, total, rt, days_ago in starter_subs:
+                conn.execute(
+                    """
+                    INSERT INTO submissions
+                    (id, user_id, problem_id, problem_title, topic, language, code, status, passed_tests, total_tests, runtime_ms, stdout, stderr, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(uuid.uuid4()),
+                        user_id,
+                        pid,
+                        title,
+                        topic,
+                        "python",
+                        "# Previous attempt",
+                        status,
+                        passed,
+                        total,
+                        rt,
+                        "",
+                        "",
+                        (now - timedelta(days=days_ago)).isoformat(),
+                    ),
+                )
+
+            starter_quizzes = [
+                ("Arrays", "Beginner", 4, 5, 80.0, 6),
+                ("HashMap", "Beginner", 5, 5, 100.0, 4),
+                ("Sliding Window", "Intermediate", 3, 5, 60.0, 2),
+                ("Dynamic Programming", "Advanced", 2, 5, 40.0, 1),
+            ]
+            for topic, diff, score, total, acc, days_ago in starter_quizzes:
+                conn.execute(
+                    """
+                    INSERT INTO quiz_results
+                    (id, user_id, topic, difficulty, score, total_questions, accuracy, answers, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (str(uuid.uuid4()), user_id, topic, diff, score, total, acc, "[]", (now - timedelta(days=days_ago)).isoformat()),
+                )
+
+    def get_user(self, user_id: str = "demo-student") -> Dict[str, Any]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            if row:
+                return dict(row)
+            return {
+                "id": user_id,
+                "email": "student@codementor.ai",
+                "full_name": "Student",
+                "skill_level": "Beginner",
+                "current_streak": 1,
+                "best_streak": 1,
+            }
+
+    def list_problems(self, topic: str | None = None, difficulty: str | None = None) -> List[Dict[str, Any]]:
+        query = "SELECT * FROM problems WHERE 1=1"
+        params: List[Any] = []
+        if topic and topic != "All":
+            query += " AND topic = ?"
+            params.append(topic)
+        if difficulty and difficulty != "All":
+            query += " AND difficulty = ?"
+            params.append(difficulty)
+        with self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                for key in ("examples", "hints", "test_cases", "tags"):
+                    d[key] = json.loads(d[key])
+                out.append(d)
+            return out
+
+    def get_problem(self, problem_id: str) -> Dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM problems WHERE id = ?", (problem_id,)).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            for key in ("examples", "hints", "test_cases", "tags"):
+                d[key] = json.loads(d[key])
+            return d
+
+    def get_progress(self, user_id: str = "demo-student") -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM learning_progress WHERE user_id = ? ORDER BY topic ASC", (user_id,)
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def record_submission(
+        self,
+        problem_id: str | None,
+        problem_title: str,
+        topic: str,
+        language: str,
+        code: str,
+        status: str,
+        passed_tests: int,
+        total_tests: int,
+        runtime_ms: float,
+        stdout: str = "",
+        stderr: str = "",
+        user_id: str = "demo-student",
+    ) -> Dict[str, Any]:
+        sub_id = str(uuid.uuid4())
+        now = _now_iso()
+        with self._connect() as conn:
+            already_solved = False
+            if problem_id and status == "Passed":
+                prior = conn.execute(
+                    "SELECT 1 FROM submissions WHERE user_id = ? AND problem_id = ? AND status = 'Passed' LIMIT 1",
+                    (user_id, problem_id),
+                ).fetchone()
+                already_solved = prior is not None
+
+            conn.execute(
+                """
+                INSERT INTO submissions
+                (id, user_id, problem_id, problem_title, topic, language, code, status, passed_tests, total_tests, runtime_ms, stdout, stderr, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (sub_id, user_id, problem_id, problem_title, topic, language, code, status, passed_tests, total_tests, runtime_ms, stdout, stderr, now),
+            )
+            # Update topic mastery (only count unique new problem solves toward problems_solved)
+            existing = conn.execute(
+                "SELECT * FROM learning_progress WHERE user_id = ? AND topic = ?", (user_id, topic)
+            ).fetchone()
+            if existing:
+                att = existing["problems_attempted"] + 1
+                sol = existing["problems_solved"] + (1 if (status == "Passed" and not already_solved) else 0)
+                qacc = existing["quiz_accuracy"]
+                solve_ratio = min(100.0, (sol / att) * 100.0) if att else 0.0
+                mastery = min(100.0, round(0.6 * solve_ratio + 0.4 * qacc, 1))
+                conn.execute(
+                    """
+                    UPDATE learning_progress
+                    SET problems_attempted = ?, problems_solved = ?, mastery_score = ?, last_practiced_at = ?
+                    WHERE id = ?
+                    """,
+                    (att, sol, mastery, now, existing["id"]),
+                )
+            elif topic:
+                sol = 1 if status == "Passed" else 0
+                conn.execute(
+                    """
+                    INSERT INTO learning_progress
+                    (id, user_id, topic, problems_attempted, problems_solved, quiz_accuracy, mastery_score, last_practiced_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (str(uuid.uuid4()), user_id, topic, 1, sol, 0.0, 60.0 if sol else 15.0, now),
+                )
+        return {"id": sub_id, "status": status, "created_at": now}
+
+    def get_recent_submissions(self, limit: int = 10, user_id: str = "demo-student") -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, problem_id, problem_title, topic, language, status, passed_tests, total_tests, runtime_ms, created_at "
+                "FROM submissions WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+                (user_id, limit),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def record_quiz_result(
+        self,
+        topic: str,
+        difficulty: str,
+        score: int,
+        total_questions: int,
+        answers: List[Dict[str, Any]],
+        user_id: str = "demo-student",
+    ) -> Dict[str, Any]:
+        qid = str(uuid.uuid4())
+        accuracy = round((score / total_questions) * 100.0, 1) if total_questions else 0.0
+        now = _now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO quiz_results
+                (id, user_id, topic, difficulty, score, total_questions, accuracy, answers, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (qid, user_id, topic, difficulty, score, total_questions, accuracy, json.dumps(answers), now),
+            )
+            # Blend quiz accuracy into topic progress if specific topic
+            if topic and topic != "Mixed":
+                self._blend_topic_quiz(conn, user_id, topic, accuracy, now)
+        return {"id": qid, "score": score, "total_questions": total_questions, "accuracy": accuracy, "created_at": now}
+
+    def _blend_topic_quiz(self, conn: sqlite3.Connection, user_id: str, topic: str, accuracy: float, now: str) -> None:
+        existing = conn.execute(
+            "SELECT * FROM learning_progress WHERE user_id = ? AND topic = ?", (user_id, topic)
+        ).fetchone()
+        if existing:
+            new_qacc = round((existing["quiz_accuracy"] + accuracy) / 2.0, 1) if existing["quiz_accuracy"] else accuracy
+            att = existing["problems_attempted"]
+            sol = existing["problems_solved"]
+            solve_ratio = min(100.0, (sol / att) * 100.0) if att else new_qacc
+            mastery = min(100.0, round(0.55 * solve_ratio + 0.45 * new_qacc, 1))
+            conn.execute(
+                "UPDATE learning_progress SET quiz_accuracy = ?, mastery_score = ?, last_practiced_at = ? WHERE id = ?",
+                (new_qacc, mastery, now, existing["id"]),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO learning_progress
+                (id, user_id, topic, problems_attempted, problems_solved, quiz_accuracy, mastery_score, last_practiced_at)
+                VALUES (?, ?, ?, 0, 0, ?, ?, ?)
+                """,
+                (str(uuid.uuid4()), user_id, topic, accuracy, round(accuracy * 0.45, 1), now),
+            )
+
+    def update_topic_quiz_accuracy(self, topic: str, accuracy: float, user_id: str = "demo-student") -> None:
+        with self._connect() as conn:
+            self._blend_topic_quiz(conn, user_id, topic, accuracy, _now_iso())
+
+    def get_quiz_results(self, limit: int = 12, user_id: str = "demo-student") -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, topic, difficulty, score, total_questions, accuracy, created_at "
+                "FROM quiz_results WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+                (user_id, limit),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def record_ai_history(
+        self,
+        mode: str,
+        prompt_or_code: str,
+        language: str,
+        response: Dict[str, Any],
+        rag_sources: List[Dict[str, Any]],
+        provider: str,
+        user_id: str = "demo-student",
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO ai_history
+                (id, user_id, mode, prompt_or_code, language, response, rag_sources, provider, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(uuid.uuid4()),
+                    user_id,
+                    mode,
+                    prompt_or_code[:4000],
+                    language,
+                    json.dumps(response),
+                    json.dumps(rag_sources),
+                    provider,
+                    _now_iso(),
+                ),
+            )
+
+    def get_ai_history(self, limit: int = 15, user_id: str = "demo-student") -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, mode, language, provider, created_at, substr(prompt_or_code, 1, 140) AS preview "
+                "FROM ai_history WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+                (user_id, limit),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_dashboard_summary(self, user_id: str = "demo-student") -> Dict[str, Any]:
+        user = self.get_user(user_id)
+        progress = self.get_progress(user_id)
+        submissions = self.get_recent_submissions(limit=10, user_id=user_id)
+        quizzes = self.get_quiz_results(limit=10, user_id=user_id)
+
+        total_solved = sum(p["problems_solved"] for p in progress)
+        total_attempted = sum(p["problems_attempted"] for p in progress)
+        coding_accuracy = round((total_solved / total_attempted) * 100.0, 1) if total_attempted else 0.0
+        avg_quiz_accuracy = round(sum(q["accuracy"] for q in quizzes) / len(quizzes), 1) if quizzes else 0.0
+
+        with self._connect() as conn:
+            ai_count = conn.execute("SELECT COUNT(*) FROM ai_history WHERE user_id = ?", (user_id,)).fetchone()[0]
+
+        return {
+            "user": user,
+            "stats": {
+                "total_problems_solved": total_solved,
+                "total_problems_attempted": total_attempted,
+                "coding_accuracy": coding_accuracy,
+                "quiz_accuracy": avg_quiz_accuracy,
+                "current_streak": user.get("current_streak", 0),
+                "best_streak": user.get("best_streak", 0),
+                "ai_sessions": ai_count,
+            },
+            "progress": progress,
+            "recent_submissions": submissions,
+            "quiz_results": quizzes,
+        }

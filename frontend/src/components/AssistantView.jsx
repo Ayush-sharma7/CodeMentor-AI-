@@ -1,0 +1,523 @@
+import React, { useEffect, useState } from 'react'
+import Editor from '@monaco-editor/react'
+import {
+  Sparkles,
+  Bug,
+  Zap,
+  FileCode2,
+  TestTube2,
+  BookOpen,
+  ChevronRight,
+  CheckCircle2,
+  AlertTriangle,
+  Upload,
+  Play,
+  Loader2,
+  Cpu,
+} from 'lucide-react'
+import { api } from '../api.js'
+
+const MODES = [
+  { id: 'explain', label: 'Explain Code', icon: BookOpen, color: 'indigo' },
+  { id: 'debug', label: 'Debug Code', icon: Bug, color: 'rose' },
+  { id: 'optimize', label: 'Optimize Code', icon: Zap, color: 'amber' },
+  { id: 'testcases', label: 'Generate Test Cases', icon: TestTube2, color: 'cyan' },
+  { id: 'generate', label: 'Generate Code', icon: FileCode2, color: 'emerald' },
+]
+
+export default function AssistantView({ initialCode, initialMode, initialError, onOpenInPlayground, onRefreshDashboard }) {
+  const [presets, setPresets] = useState([])
+  const [language, setLanguage] = useState('python')
+  const [mode, setMode] = useState(initialMode || 'debug')
+  const [errorContext, setErrorContext] = useState(initialError || '')
+  const [code, setCode] = useState(
+    initialCode ||
+      `def binary_search(nums, target):\n    left, right = 0, len(nums) - 1\n    while left <= right:\n        mid = (left + right) // 2\n        if nums[mid] == target:\n            return mid\n        elif nums[mid] < target:\n            left = mid\n        else:\n            right = mid\n    return -1\n\nprint(binary_search([1, 3, 5, 7, 9], 8))\n`
+  )
+  const [prompt, setPrompt] = useState('Write a Python function to check if a string is a palindrome using two pointers')
+  const [loading, setLoading] = useState(false)
+  const [result, setResult] = useState(null)
+  const [error, setError] = useState('')
+  const [revealedHints, setRevealedHints] = useState(1)
+  const [kbOpen, setKbOpen] = useState(false)
+  const [kbDocs, setKbDocs] = useState([])
+  const [kbTitle, setKbTitle] = useState('')
+  const [kbContent, setKbContent] = useState('')
+  const [kbMsg, setKbMsg] = useState('')
+
+  useEffect(() => {
+    api.presets().then((r) => setPresets(r.presets || [])).catch(() => {})
+    api.knowledge().then((r) => setKbDocs(r.documents || [])).catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    if (initialCode) setCode(initialCode)
+  }, [initialCode])
+
+  useEffect(() => {
+    if (initialMode) setMode(initialMode)
+  }, [initialMode])
+
+  useEffect(() => {
+    setErrorContext(initialError || '')
+  }, [initialError])
+
+  const handleAnalyze = async (overrideMode) => {
+    const activeMode = overrideMode || mode
+    setMode(activeMode)
+    setLoading(true)
+    setError('')
+    setRevealedHints(1)
+    try {
+      const res = await api.assistant({
+        mode: activeMode,
+        code: activeMode === 'generate' ? '' : code,
+        prompt: activeMode === 'generate' ? prompt : '',
+        language,
+        error_output: activeMode === 'debug' ? errorContext : '',
+      })
+      setResult(res)
+      onRefreshDashboard?.()
+    } catch (e) {
+      setError(e.message || 'Failed to reach AI backend.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleUploadKb = async (e) => {
+    e.preventDefault()
+    if (!kbTitle.trim() || !kbContent.trim()) return
+    try {
+      const res = await api.addKnowledge(kbTitle, kbContent)
+      setKbDocs(res.documents || [])
+      setKbMsg(`Indexed "${res.source}" — ${res.total_chunks} total RAG chunks ready!`)
+      setKbTitle('')
+      setKbContent('')
+    } catch (err) {
+      setKbMsg(err.message)
+    }
+  }
+
+  const applyImproved = () => {
+    if (result?.improved_code) {
+      setCode(result.improved_code)
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Mode Action Bar */}
+      <div className="glass-card rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          {MODES.map((m) => {
+            const Icon = m.icon
+            const active = mode === m.id
+            return (
+              <button
+                key={m.id}
+                onClick={() => handleAnalyze(m.id)}
+                disabled={loading}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border transition cursor-pointer ${
+                  active
+                    ? 'bg-indigo-500/20 text-indigo-200 border-indigo-400/50 shadow-sm'
+                    : 'bg-slate-900/70 text-slate-300 border-slate-700/70 hover:bg-slate-800'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {m.label}
+              </button>
+            )
+          })}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <select
+            value={language}
+            onChange={(e) => setLanguage(e.target.value)}
+            className="bg-slate-900 border border-slate-700 text-xs text-slate-200 rounded-lg px-2.5 py-2 outline-none"
+          >
+            <option value="python">Python</option>
+            <option value="javascript">JavaScript</option>
+            <option value="cpp">C++</option>
+            <option value="java">Java</option>
+          </select>
+
+          <button
+            onClick={() => setKbOpen((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-cyan-500/10 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/20 transition cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            RAG Docs ({kbDocs.length})
+          </button>
+        </div>
+      </div>
+
+      {/* Collapsible Knowledge Base Upload Panel */}
+      {kbOpen && (
+        <div className="glass-card rounded-2xl p-4 border-cyan-500/30">
+          <div className="flex flex-col md:flex-row gap-4">
+            <div className="flex-1">
+              <h4 className="text-sm font-semibold text-white mb-1">Add Custom Notes to Live RAG Knowledge Base</h4>
+              <p className="text-xs text-slate-400 mb-3">
+                Upload lecture notes or debugging checklists — the TF-IDF RAG engine re-indexes immediately.
+              </p>
+              <form onSubmit={handleUploadKb} className="space-y-2">
+                <input
+                  value={kbTitle}
+                  onChange={(e) => setKbTitle(e.target.value)}
+                  placeholder="Note title (e.g., graph_exam_notes)"
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-400"
+                />
+                <textarea
+                  value={kbContent}
+                  onChange={(e) => setKbContent(e.target.value)}
+                  rows={3}
+                  placeholder="# Heading&#10;Paste concept notes, pitfalls, or formulas..."
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-400"
+                />
+                <div className="flex items-center gap-3">
+                  <button
+                    type="submit"
+                    className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs cursor-pointer"
+                  >
+                    Index into RAG
+                  </button>
+                  {kbMsg && <span className="text-xs text-emerald-300">{kbMsg}</span>}
+                </div>
+              </form>
+            </div>
+            <div className="md:w-64">
+              <p className="text-xs font-semibold text-slate-300 mb-2">Indexed Markdown Guides</p>
+              <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                {kbDocs.map((d) => (
+                  <div key={d.name} className="flex justify-between text-xs bg-slate-900/80 border border-slate-800 rounded-lg px-2.5 py-1.5">
+                    <span className="truncate text-slate-200">{d.name}</span>
+                    <span className="text-cyan-300 ml-2 shrink-0">{d.chunks}c</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Main Split View: Editor | AI Mentor Insights */}
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        {/* Left Pane: Code / Prompt Input */}
+        <div className="glass-card rounded-2xl overflow-hidden flex flex-col">
+          <div className="px-4 py-2.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-900/70">
+            <span className="text-xs font-semibold text-slate-200">
+              {mode === 'generate' ? 'Natural Language Prompt' : 'Source Code Input'}
+            </span>
+            {mode !== 'generate' && presets.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {presets.map((p) => (
+                  <button
+                    key={p.id}
+                    onClick={() => {
+                      setCode(p.code)
+                      setLanguage(p.language)
+                      setMode(p.mode)
+                    }}
+                    className="text-[11px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
+                  >
+                    {p.title.split('(')[0].trim()}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {mode === 'generate' ? (
+            <div className="p-4 flex-1 flex flex-col gap-3">
+              <textarea
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                rows={8}
+                placeholder="Describe the algorithm or function you want to generate..."
+                className="w-full flex-1 bg-slate-900 border border-slate-700 rounded-xl p-3 text-sm text-slate-100 outline-none focus:border-indigo-400 resize-none"
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {['Binary search in sorted array', 'Palindrome using two pointers', 'Fibonacci with DP', 'Check prime number', 'Two Sum with HashMap'].map(
+                  (idea) => (
+                    <button
+                      key={idea}
+                      onClick={() => setPrompt(idea)}
+                      className="text-xs px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                    >
+                      {idea}
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="h-[440px]">
+              <Editor
+                height="100%"
+                language={language === 'cpp' ? 'cpp' : language}
+                theme="vs-dark"
+                value={code}
+                onChange={(v) => setCode(v || '')}
+                options={{
+                  fontSize: 13,
+                  minimap: { enabled: false },
+                  scrollBeyondLastLine: false,
+                  padding: { top: 14 },
+                  automaticLayout: true,
+                }}
+              />
+            </div>
+          )}
+
+          {errorContext && mode === 'debug' && (
+            <div className="mx-4 mt-3 px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-200 flex items-start justify-between gap-2">
+              <div className="font-mono truncate">Runtime error attached: {errorContext}</div>
+              <button onClick={() => setErrorContext('')} className="text-rose-300 hover:text-white shrink-0 cursor-pointer">
+                ✕
+              </button>
+            </div>
+          )}
+
+          <div className="px-4 py-3 border-t border-slate-800 flex items-center justify-between bg-slate-900/60">
+            <button
+              onClick={() => onOpenInPlayground?.(code)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5 text-emerald-400" />
+              Test in Playground
+            </button>
+            <button
+              onClick={() => handleAnalyze(mode)}
+              disabled={loading}
+              className="inline-flex items-center gap-2 px-5 py-2 rounded-xl text-xs font-semibold bg-indigo-500 hover:bg-indigo-400 disabled:opacity-60 text-white shadow-lg shadow-indigo-500/20 cursor-pointer"
+            >
+              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+              Run AI Mentor ({mode})
+            </button>
+          </div>
+        </div>
+
+        {/* Right Pane: Structured AI + RAG + Agent Trace */}
+        <div className="glass-card rounded-2xl p-5 overflow-y-auto max-h-[560px] space-y-4">
+          {error && (
+            <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 text-xs">
+              {error}
+            </div>
+          )}
+
+          {!result && !loading && (
+            <div className="h-full flex flex-col items-center justify-center text-center py-16 px-6">
+              <div className="w-12 h-12 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center mb-3">
+                <Sparkles className="w-6 h-6 text-indigo-300" />
+              </div>
+              <h3 className="text-base font-semibold text-white">Pick a Mode & Click Run AI Mentor</h3>
+              <p className="text-xs text-slate-400 mt-1.5 max-w-sm">
+                CodeMentor AI runs a 4-step pipeline: NLP Intent → AST Static Analysis → Knowledge Base RAG → Socratic Mentor Hints.
+              </p>
+            </div>
+          )}
+
+          {loading && (
+            <div className="py-20 text-center space-y-3">
+              <Loader2 className="w-8 h-8 animate-spin text-indigo-400 mx-auto" />
+              <p className="text-sm text-slate-300">Running AST Analyzer, RAG Retrieval & Mentor Agent...</p>
+            </div>
+          )}
+
+          {result && !loading && (
+            <>
+              {/* Header Badges */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold uppercase tracking-wider text-indigo-300">
+                  {result.mode} Analysis
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300">
+                  <Cpu className="w-3 h-3 text-cyan-300" />
+                  {result.provider === 'gemini' ? 'Gemini Live LLM' : 'Smart AIML Engine'}
+                </span>
+              </div>
+
+              {/* Summary */}
+              <div className="rounded-xl bg-slate-900/90 border border-slate-700/70 p-4">
+                <p className="text-sm text-slate-100 leading-relaxed whitespace-pre-wrap">
+                  {result.summary.replace(/\*\*/g, '')}
+                </p>
+                {result.current_complexity && (
+                  <div className="flex flex-wrap gap-2 mt-3 text-xs">
+                    <span className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700">
+                      Current: <strong>{result.current_complexity.time}</strong> / {result.current_complexity.space}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
+                      Target: <strong>{result.optimized_complexity?.time}</strong> / {result.optimized_complexity?.space}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Progressive Hint Ladder */}
+              {result.hints?.length > 0 && (
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                      Progressive Hint Ladder (Socratic)
+                    </h4>
+                    {revealedHints < result.hints.length && (
+                      <button
+                        onClick={() => setRevealedHints((h) => h + 1)}
+                        className="text-xs text-indigo-300 hover:text-indigo-200 inline-flex items-center gap-0.5 cursor-pointer"
+                      >
+                        Reveal Hint {revealedHints + 1} <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  <div className="space-y-2">
+                    {result.hints.slice(0, revealedHints).map((hint, idx) => (
+                      <div
+                        key={idx}
+                        className="p-3 rounded-xl bg-indigo-500/10 border border-indigo-500/25 text-xs text-slate-100"
+                      >
+                        <span className="font-semibold text-indigo-300 mr-1.5">Hint {idx + 1}:</span>
+                        {hint.replace(/\*\*/g, '')}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Static Findings */}
+              {result.analysis?.findings?.length > 0 && (
+                <div>
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
+                    AST Static Code Findings ({result.analysis.findings.length})
+                  </h4>
+                  <div className="space-y-2">
+                    {result.analysis.findings.map((f, i) => (
+                      <div key={i} className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs space-y-1">
+                        <div className="flex items-center gap-1.5 font-semibold text-amber-300">
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                          Line {f.line}: {f.category}
+                        </div>
+                        <p className="text-slate-200">{f.message}</p>
+                        <p className="text-emerald-300">Fix: {f.fix}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Line-by-Line Explanation */}
+              {result.mode === 'explain' && result.analysis?.line_explanations?.length > 0 && (
+                <div>
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
+                    Line-by-Line Breakdown
+                  </h4>
+                  <div className="space-y-1.5">
+                    {result.analysis.line_explanations.map((le) => (
+                      <div key={le.line} className="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800 text-xs">
+                        <div className="font-mono text-cyan-300 mb-0.5">
+                          L{le.line}: {le.code}
+                        </div>
+                        <div className="text-slate-300">{le.explanation}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Generated Test Cases */}
+              {result.mode === 'testcases' && result.test_cases?.length > 0 && (
+                <div>
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
+                    Edge & Stress Test Cases
+                  </h4>
+                  <div className="space-y-2">
+                    {result.test_cases.map((tc, i) => (
+                      <div key={i} className="p-3 rounded-xl bg-slate-900 border border-slate-800 text-xs">
+                        <div className="font-semibold text-cyan-300">{tc.name}</div>
+                        <div className="font-mono text-slate-200 mt-0.5">{tc.input}</div>
+                        <div className="text-slate-400 mt-0.5">{tc.focus}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Suggested Fixed / Optimized / Generated Code */}
+              {result.improved_code && (
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
+                      {result.mode === 'generate' ? 'Generated Code' : 'Suggested Improved Code'}
+                    </h4>
+                    <div className="flex gap-2">
+                      {result.mode !== 'generate' && (
+                        <button
+                          onClick={applyImproved}
+                          className="text-xs px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 cursor-pointer"
+                        >
+                          Apply to Editor
+                        </button>
+                      )}
+                      <button
+                        onClick={() => onOpenInPlayground?.(result.improved_code)}
+                        className="text-xs px-2.5 py-1 rounded-lg bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 hover:bg-indigo-500/25 cursor-pointer"
+                      >
+                        Run in Playground
+                      </button>
+                    </div>
+                  </div>
+                  <pre className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-emerald-200 overflow-x-auto">
+                    {result.improved_code}
+                  </pre>
+                </div>
+              )}
+
+              {/* RAG Sources */}
+              {result.rag_sources?.length > 0 && (
+                <div>
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
+                    RAG Retrieved Knowledge Sources
+                  </h4>
+                  <div className="space-y-1.5">
+                    {result.rag_sources.map((s) => (
+                      <div key={s.id} className="p-2.5 rounded-lg bg-cyan-500/5 border border-cyan-500/20 text-xs">
+                        <div className="flex justify-between font-medium text-cyan-300">
+                          <span>{s.title}</span>
+                          <span>score {s.score}</span>
+                        </div>
+                        <div className="text-[11px] text-slate-400 mt-0.5">{s.source}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Agent Trace */}
+              {result.agent_trace?.length > 0 && (
+                <div className="pt-2 border-t border-slate-800">
+                  <h4 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-2">
+                    Multi-Step Agent Pipeline Trace
+                  </h4>
+                  <div className="space-y-1.5">
+                    {result.agent_trace.map((t, i) => (
+                      <div key={i} className="flex items-start gap-2 text-[11px] text-slate-400">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                        <div className="flex-1">
+                          <span className="text-slate-200 font-medium">{t.step}</span>
+                          <span className="ml-1.5">— {t.detail}</span>
+                        </div>
+                        <span className="text-slate-500 shrink-0">{t.ms}ms</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}

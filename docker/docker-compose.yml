@@ -1,0 +1,27 @@
+services:
+  sandbox-build:
+    build:
+      context: .
+      dockerfile: sandbox.Dockerfile
+    image: codementor-sandbox:latest
+    command: ["python", "-c", "print('CodeMentor AI sandbox image ready')"]
+
+  backend:
+    image: python:3.12-slim
+    working_dir: /app
+    volumes:
+      - ../backend:/app
+      - ../knowledge_base:/knowledge_base:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    env_file:
+      - ../backend/.env.example
+    environment:
+      - SANDBOX_MODE=docker
+      - KNOWLEDGE_BASE_DIR=/knowledge_base
+    command: >
+      sh -c "pip install --no-cache-dir -r requirements.txt &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+    ports:
+      - "8000:8000"
+    depends_on:
+      - sandbox-build
