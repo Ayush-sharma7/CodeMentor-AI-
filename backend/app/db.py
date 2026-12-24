@@ -144,6 +144,26 @@ class LocalDatabase:
                     created_at TEXT NOT NULL,
                     evaluated_at TEXT
                 );
+
+                CREATE TABLE IF NOT EXISTS saved_snippets (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    topic TEXT DEFAULT 'General',
+                    code TEXT NOT NULL,
+                    notes TEXT DEFAULT '',
+                    is_favorite INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS feedback (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT,
+                    category TEXT NOT NULL DEFAULT 'suggestion',
+                    rating INTEGER NOT NULL DEFAULT 5,
+                    message TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
             # Safe migration for existing SQLite databases created before auth fields
@@ -418,7 +438,7 @@ class LocalDatabase:
         if user_id == "demo-student":
             raise ValueError("The built-in demo account cannot be deleted.")
         with self._connect() as conn:
-            for tbl in ("submissions", "learning_progress", "quiz_results", "ai_history", "interview_sessions"):
+            for tbl in ("submissions", "learning_progress", "quiz_results", "ai_history", "interview_sessions", "saved_snippets"):
                 conn.execute(f"DELETE FROM {tbl} WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
             conn.commit()
@@ -735,29 +755,166 @@ class LocalDatabase:
             )
             conn.commit()
 
-    def get_ai_history(self, limit: int = 15, user_id: str = "demo-student") -> List[Dict[str, Any]]:
+    def get_ai_history(
+        self,
+        limit: int = 15,
+        user_id: str = "demo-student",
+        query: str = "",
+    ) -> List[Dict[str, Any]]:
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT id, mode, language, provider, created_at, substr(prompt_or_code, 1, 140) AS preview "
-                "FROM ai_history WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
-                (user_id, limit),
-            ).fetchall()
+            if query.strip():
+                like = f"%{query.strip()}%"
+                rows = conn.execute(
+                    "SELECT id, mode, language, provider, created_at, substr(prompt_or_code, 1, 180) AS preview "
+                    "FROM ai_history WHERE user_id = ? AND (prompt_or_code LIKE ? OR mode LIKE ? OR response LIKE ?) "
+                    "ORDER BY created_at DESC LIMIT ?",
+                    (user_id, like, like, like, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id, mode, language, provider, created_at, substr(prompt_or_code, 1, 180) AS preview "
+                    "FROM ai_history WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (user_id, limit),
+                ).fetchall()
             return [dict(r) for r in rows]
+
+    def create_snippet(
+        self,
+        user_id: str,
+        title: str,
+        code: str,
+        topic: str = "General",
+        notes: str = "",
+        is_favorite: bool = False,
+    ) -> Dict[str, Any]:
+        sid = str(uuid.uuid4())
+        now = _now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO saved_snippets (id, user_id, title, topic, code, notes, is_favorite, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (sid, user_id, title.strip()[:100] or "Untitled Snippet", topic[:40], code[:20000], notes[:500], 1 if is_favorite else 0, now),
+            )
+            row = conn.execute("SELECT * FROM saved_snippets WHERE id = ?", (sid,)).fetchone()
+            d = dict(row)
+            d["is_favorite"] = bool(d["is_favorite"])
+            return d
+
+    def list_snippets(
+        self,
+        user_id: str = "demo-student",
+        query: str = "",
+        favorites_only: bool = False,
+    ) -> List[Dict[str, Any]]:
+        sql = "SELECT * FROM saved_snippets WHERE user_id = ?"
+        params: List[Any] = [user_id]
+        if favorites_only:
+            sql += " AND is_favorite = 1"
+        if query.strip():
+            like = f"%{query.strip()}%"
+            sql += " AND (title LIKE ? OR topic LIKE ? OR code LIKE ? OR notes LIKE ?)"
+            params.extend([like, like, like, like])
+        sql += " ORDER BY is_favorite DESC, created_at DESC"
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["is_favorite"] = bool(d["is_favorite"])
+                out.append(d)
+            return out
+
+    def toggle_snippet_favorite(self, user_id: str, snippet_id: str) -> Dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM saved_snippets WHERE id = ? AND user_id = ?",
+                (snippet_id, user_id),
+            ).fetchone()
+            if not row:
+                return None
+            new_val = 0 if row["is_favorite"] else 1
+            conn.execute("UPDATE saved_snippets SET is_favorite = ? WHERE id = ?", (new_val, snippet_id))
+            d = dict(row)
+            d["is_favorite"] = bool(new_val)
+            return d
+
+    def delete_snippet(self, user_id: str, snippet_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM saved_snippets WHERE id = ? AND user_id = ?",
+                (snippet_id, user_id),
+            )
+            return cur.rowcount > 0
+
+    def record_feedback(
+        self,
+        user_id: str | None,
+        category: str,
+        rating: int,
+        message: str,
+    ) -> Dict[str, Any]:
+        fid = str(uuid.uuid4())
+        now = _now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO feedback (id, user_id, category, rating, message, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (fid, user_id, category[:32], max(1, min(5, int(rating))), message.strip()[:2000], now),
+            )
+        return {"id": fid, "category": category, "rating": rating, "created_at": now}
+
+    def get_activity_chart(self, user_id: str = "demo-student", days: int = 7) -> List[Dict[str, Any]]:
+        today = datetime.now(timezone.utc).date()
+        buckets = {
+            (today - timedelta(days=offset)).isoformat(): {
+                "date": (today - timedelta(days=offset)).isoformat(),
+                "day": (today - timedelta(days=offset)).strftime("%a"),
+                "submissions": 0,
+                "quizzes": 0,
+                "ai_sessions": 0,
+                "total": 0,
+            }
+            for offset in range(days - 1, -1, -1)
+        }
+        with self._connect() as conn:
+            for tbl, field in (("submissions", "submissions"), ("quiz_results", "quizzes"), ("ai_history", "ai_sessions")):
+                rows = conn.execute(
+                    f"SELECT substr(created_at, 1, 10) AS d, COUNT(*) AS c FROM {tbl} WHERE user_id = ? GROUP BY d",
+                    (user_id,),
+                ).fetchall()
+                for r in rows:
+                    if r["d"] in buckets:
+                        buckets[r["d"]][field] += int(r["c"])
+                        buckets[r["d"]]["total"] += int(r["c"])
+        return list(buckets.values())
 
     def get_dashboard_summary(self, user_id: str = "demo-student") -> Dict[str, Any]:
         user = self.get_user(user_id)
         progress = self.get_progress(user_id)
         submissions = self.get_recent_submissions(limit=10, user_id=user_id)
-        quizzes = self.get_quiz_results(limit=10, user_id=user_id)
+        quizzes = self.get_quiz_results(limit=20, user_id=user_id)
+        activity = self.get_activity_chart(user_id=user_id, days=7)
 
         total_solved = sum(p["problems_solved"] for p in progress)
         total_attempted = sum(p["problems_attempted"] for p in progress)
         coding_accuracy = round((total_solved / total_attempted) * 100.0, 1) if total_attempted else 0.0
         avg_quiz_accuracy = round(sum(q["accuracy"] for q in quizzes) / len(quizzes), 1) if quizzes else 0.0
+        overall_progress = round(sum(p["mastery_score"] for p in progress) / len(progress), 1) if progress else 0.0
+        recently_studied = sorted(
+            [p for p in progress if p["problems_attempted"] > 0 or p["quiz_accuracy"] > 0],
+            key=lambda x: x["last_practiced_at"],
+            reverse=True,
+        )[:4]
 
         with self._connect() as conn:
-            conn.commit()
             ai_count = conn.execute("SELECT COUNT(*) FROM ai_history WHERE user_id = ?", (user_id,)).fetchone()[0]
+            quiz_count = conn.execute("SELECT COUNT(*) FROM quiz_results WHERE user_id = ?", (user_id,)).fetchone()[0]
+            interview_count = conn.execute(
+                "SELECT COUNT(*) FROM interview_sessions WHERE user_id = ? AND evaluated_at IS NOT NULL",
+                (user_id,),
+            ).fetchone()[0]
+            snippets_count = conn.execute("SELECT COUNT(*) FROM saved_snippets WHERE user_id = ?", (user_id,)).fetchone()[0]
 
         return {
             "user": user,
@@ -765,12 +922,18 @@ class LocalDatabase:
                 "total_problems_solved": total_solved,
                 "total_problems_attempted": total_attempted,
                 "coding_accuracy": coding_accuracy,
+                "quizzes_completed": quiz_count,
                 "quiz_accuracy": avg_quiz_accuracy,
+                "interviews_completed": interview_count,
+                "snippets_count": snippets_count,
+                "overall_progress": overall_progress,
                 "current_streak": user.get("current_streak", 0),
                 "best_streak": user.get("best_streak", 0),
                 "ai_sessions": ai_count,
             },
             "progress": progress,
+            "recently_studied_topics": recently_studied,
+            "activity_chart": activity,
             "recent_submissions": submissions,
-            "quiz_results": quizzes,
+            "quiz_results": quizzes[:10],
         }

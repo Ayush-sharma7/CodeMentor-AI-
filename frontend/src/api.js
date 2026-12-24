@@ -93,7 +93,40 @@ export const api = {
     }
     return finalResult
   },
-  assistantHistory: (limit = 15) => request(`/assistant/history?limit=${limit}`),
+  assistantHistory: (limit = 20, q = '') =>
+    request(`/assistant/history?limit=${limit}${q ? `&q=${encodeURIComponent(q)}` : ''}`),
+  snippets: {
+    list: (q = '', favorite = false) => {
+      const p = new URLSearchParams()
+      if (q) p.set('q', q)
+      if (favorite) p.set('favorite', 'true')
+      return request(`/snippets?${p.toString()}`)
+    },
+    create: (payload) =>
+      request('/snippets', { method: 'POST', body: JSON.stringify(payload) }),
+    toggleFavorite: (id) =>
+      request(`/snippets/${id}/favorite`, { method: 'PATCH' }),
+    remove: (id) =>
+      request(`/snippets/${id}`, { method: 'DELETE' }),
+  },
+  feedback: (payload) =>
+    request('/feedback', { method: 'POST', body: JSON.stringify(payload) }),
+  downloadReport: async (format = 'markdown') => {
+    const token = authStorage.getToken()
+    const res = await fetch(`${API_BASE}/reports/progress?format=${format}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+    if (!res.ok) throw new Error('Could not export report.')
+    const text = format === 'json' ? JSON.stringify(await res.json(), null, 2) : await res.text()
+    const ext = format === 'json' ? 'json' : 'md'
+    const blob = new Blob([text], { type: format === 'json' ? 'application/json' : 'text/markdown' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `codementor_progress_report.${ext}`
+    a.click()
+    URL.revokeObjectURL(url)
+  },
   chat: (payload) =>
     request('/chat', { method: 'POST', body: JSON.stringify(payload) }),
   topics: () => request('/dsa/topics'),

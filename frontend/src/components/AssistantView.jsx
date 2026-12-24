@@ -23,6 +23,8 @@ import {
   MessageSquare,
   Send,
   ShieldAlert,
+  Bookmark,
+  History,
 } from 'lucide-react'
 import { api } from '../api.js'
 
@@ -91,6 +93,36 @@ export default function AssistantView({
   const [chatInput, setChatInput] = useState('')
   const [chatMessages, setChatMessages] = useState([])
   const [chatLoading, setChatLoading] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [historyQuery, setHistoryQuery] = useState('')
+  const [historyItems, setHistoryItems] = useState([])
+  const [savedNotice, setSavedNotice] = useState('')
+
+  const loadHistory = async (q = historyQuery) => {
+    try {
+      const r = await api.assistantHistory(20, q)
+      setHistoryItems(r.history || [])
+    } catch {
+      // ignore
+    }
+  }
+
+  const saveSnippet = async (snippetCode, defaultTitle) => {
+    if (!snippetCode?.trim()) return
+    try {
+      await api.snippets.create({
+        title: defaultTitle || `${mode} snippet`,
+        topic: result?.analysis?.detected_topics?.[0] || 'Python',
+        code: snippetCode,
+        notes: `Saved from AI Workspace (${mode})`,
+      })
+      setSavedNotice('Saved to Snippets!')
+      setTimeout(() => setSavedNotice(''), 2000)
+      onRefreshDashboard?.()
+    } catch {
+      setSavedNotice('Failed to save')
+    }
+  }
 
   useEffect(() => {
     api.presets().then((r) => setPresets(r.presets || [])).catch(() => {})
@@ -236,6 +268,18 @@ export default function AssistantView({
           </span>
 
           <button
+            onClick={() => {
+              const next = !historyOpen
+              setHistoryOpen(next)
+              if (next) loadHistory(historyQuery)
+            }}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700 transition cursor-pointer"
+          >
+            <History className="w-3.5 h-3.5" />
+            History
+          </button>
+
+          <button
             onClick={() => setKbOpen((v) => !v)}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-cyan-500/10 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/20 transition cursor-pointer"
           >
@@ -244,6 +288,52 @@ export default function AssistantView({
           </button>
         </div>
       </div>
+
+      {savedNotice && (
+        <div className="px-3 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs w-fit">
+          {savedNotice}
+        </div>
+      )}
+
+      {historyOpen && (
+        <div className="glass-card rounded-2xl p-4 space-y-3 border-indigo-500/30">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-sm font-semibold text-white">Search Previous AI Conversations</h4>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                loadHistory(historyQuery)
+              }}
+              className="flex gap-2"
+            >
+              <input
+                value={historyQuery}
+                onChange={(e) => setHistoryQuery(e.target.value)}
+                placeholder="Search keyword or mode..."
+                className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1 text-xs text-white outline-none focus:border-indigo-400"
+              />
+              <button type="submit" className="px-3 py-1 rounded-lg bg-indigo-500 text-xs text-white cursor-pointer">
+                Search
+              </button>
+            </form>
+          </div>
+          {historyItems.length === 0 ? (
+            <p className="text-xs text-slate-400">No matching AI sessions found.</p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-44 overflow-y-auto pr-1">
+              {historyItems.map((it) => (
+                <div key={it.id} className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-xs">
+                  <div className="flex justify-between mb-1">
+                    <span className="capitalize font-semibold text-indigo-300">{it.mode}</span>
+                    <span className="text-[10px] text-slate-500">{String(it.created_at).slice(0, 10)}</span>
+                  </div>
+                  <p className="text-slate-300 truncate">{it.preview}</p>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Collapsible Knowledge Base Upload Panel */}
       {kbOpen && (
@@ -607,7 +697,14 @@ export default function AssistantView({
                     <h4 className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
                       {result.mode === 'generate' ? 'Generated Python Code' : 'Suggested Improved Code'}
                     </h4>
-                    <div className="flex gap-1.5">
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        onClick={() => saveSnippet(result.improved_code, `${result.mode} Python code`)}
+                        className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-lg bg-slate-800 text-amber-300 border border-slate-700 hover:bg-slate-700 cursor-pointer"
+                        title="Save to Snippets"
+                      >
+                        <Bookmark className="w-3 h-3" /> Save
+                      </button>
                       <button
                         onClick={copyImproved}
                         className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-lg bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700 cursor-pointer"

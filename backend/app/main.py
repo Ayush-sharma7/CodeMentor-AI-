@@ -7,7 +7,7 @@ from fastapi import FastAPI, Header, HTTPException, Query
 # pyrefly: ignore[missing-import]
 from fastapi.middleware.cors import CORSMiddleware
 # pyrefly: ignore[missing-import]
-from fastapi.responses import StreamingResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .ai_engine import AIMentorEngine
@@ -93,6 +93,20 @@ class InterviewStartRequest(BaseModel):
 class InterviewEvaluateRequest(BaseModel):
     session_id: str
     answer: str = Field("", max_length=4000)
+
+
+class SnippetCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=100)
+    code: str = Field(..., min_length=1, max_length=MAX_CODE_CHARS)
+    topic: str = Field("General", max_length=40)
+    notes: str = Field("", max_length=500)
+    is_favorite: bool = False
+
+
+class FeedbackRequest(BaseModel):
+    category: str = Field("suggestion", pattern="^(suggestion|bug|praise)$")
+    rating: int = Field(5, ge=1, le=5)
+    message: str = Field(..., min_length=3, max_length=2000)
 
 
 # Keep lightweight lookup for dynamically generated quizzes
@@ -367,11 +381,123 @@ def follow_up_chat(req: ChatRequest) -> Dict[str, Any]:
 
 @app.get("/api/assistant/history")
 def assistant_history(
-    limit: int = Query(15, ge=1, le=50),
+    limit: int = Query(20, ge=1, le=50),
+    q: str = Query(""),
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     user_id = _get_optional_user_id(authorization)
-    return {"history": db.get_ai_history(limit=limit, user_id=user_id)}
+    return {"history": db.get_ai_history(limit=limit, user_id=user_id, query=q)}
+
+
+# ── Saved Snippets ──────────────────────────────────────────────────────────
+@app.get("/api/snippets")
+def list_snippets(
+    q: str = Query(""),
+    favorite: bool = Query(False),
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    user_id = _get_optional_user_id(authorization)
+    return {"snippets": db.list_snippets(user_id=user_id, query=q, favorites_only=favorite)}
+
+
+@app.post("/api/snippets")
+def create_snippet(
+    req: SnippetCreateRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    user_id = _get_optional_user_id(authorization)
+    snippet = db.create_snippet(
+        user_id=user_id,
+        title=req.title,
+        code=req.code,
+        topic=req.topic,
+        notes=req.notes,
+        is_favorite=req.is_favorite,
+    )
+    return {"snippet": snippet}
+
+
+@app.patch("/api/snippets/{snippet_id}/favorite")
+def toggle_snippet_favorite(
+    snippet_id: str,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    user_id = _get_optional_user_id(authorization)
+    updated = db.toggle_snippet_favorite(user_id=user_id, snippet_id=snippet_id)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Snippet not found.")
+    return {"snippet": updated}
+
+
+@app.delete("/api/snippets/{snippet_id}")
+def delete_snippet(
+    snippet_id: str,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    user_id = _get_optional_user_id(authorization)
+    ok = db.delete_snippet(user_id=user_id, snippet_id=snippet_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Snippet not found.")
+    return {"status": "deleted"}
+
+
+# ── Feedback & Progress Report Export ───────────────────────────────────────
+@app.post("/api/feedback")
+def submit_feedback(
+    req: FeedbackRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    user_id = _get_optional_user_id(authorization)
+    saved = db.record_feedback(
+        user_id=user_id,
+        category=req.category,
+        rating=req.rating,
+        message=req.message,
+    )
+    return {"status": "received", "feedback": saved}
+
+
+@app.get("/api/reports/progress")
+def export_progress_report(
+    format: str = Query("markdown", pattern="^(markdown|json)$"),
+    authorization: Optional[str] = Header(default=None),
+):
+    user_id = _get_optional_user_id(authorization)
+    summary = db.get_dashboard_summary(user_id=user_id)
+    rec = recommender.recommend_next(summary["progress"], summary["stats"]["coding_accuracy"])
+    if format == "json":
+        return {"report": summary, "recommendation": rec}
+
+    u = summary["user"]
+    st = summary["stats"]
+    lines = [
+        f"# CodeMentor AI — Learning Progress Report",
+        f"**Learner:** {u.get('full_name')} ({u.get('skill_level')})",
+        f"**Goal:** {u.get('goal') or 'Master Python & DSA'}",
+        "",
+        "## Summary Stats",
+        f"- Problems Solved: {st['total_problems_solved']} / {st['total_problems_attempted']} attempts ({st['coding_accuracy']}% accuracy)",
+        f"- Quizzes Completed: {st['quizzes_completed']} (avg {st['quiz_accuracy']}%)",
+        f"- Mock Interviews Completed: {st['interviews_completed']}",
+        f"- Saved Snippets: {st['snippets_count']}",
+        f"- Current Streak: {st['current_streak']} days (Best: {st['best_streak']} days)",
+        f"- Overall Mastery: {st['overall_progress']}%",
+        "",
+        "## Topic Mastery",
+    ]
+    for p in summary["progress"]:
+        lines.append(f"- **{p['topic']}**: {round(p['mastery_score'])}% (Solved {p['problems_solved']}/{p['problems_attempted']}, Quiz {round(p['quiz_accuracy'])}%)")
+    lines.extend([
+        "",
+        "## Recommended Next Step",
+        f"- **Topic:** {rec['recommended_topic']}",
+        f"- **Reason:** {rec['recommended_reason']}",
+    ])
+    return PlainTextResponse(
+        content="\n".join(lines),
+        media_type="text/markdown",
+        headers={"Content-Disposition": 'attachment; filename="codementor_progress_report.md"'},
+    )
 
 
 # ── Knowledge Base (RAG) ────────────────────────────────────────────────────

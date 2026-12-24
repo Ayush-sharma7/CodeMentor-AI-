@@ -14,6 +14,7 @@ import {
   Download,
   Trash2,
   Terminal,
+  Bookmark,
 } from 'lucide-react'
 import { api } from '../api.js'
 
@@ -42,6 +43,24 @@ export default function PlaygroundView({
   const [running, setRunning] = useState(false)
   const [output, setOutput] = useState(null)
   const [copied, setCopied] = useState(false)
+  const [savedMsg, setSavedMsg] = useState('')
+
+  const saveSnippet = async () => {
+    if (!code.trim()) return
+    try {
+      await api.snippets.create({
+        title: activeProblem ? `${activeProblem.title} Solution` : 'Playground Snippet',
+        topic: activeProblem?.topic || 'Python',
+        code,
+        notes: output?.status ? `Last run: ${output.status}` : '',
+      })
+      setSavedMsg('Saved!')
+      setTimeout(() => setSavedMsg(''), 1800)
+      onRefreshDashboard?.()
+    } catch {
+      setSavedMsg('Error')
+    }
+  }
 
   useEffect(() => {
     api.problems().then((r) => setProblems(r.problems || [])).catch(() => {})
@@ -151,6 +170,14 @@ export default function PlaygroundView({
               <Terminal className="w-3.5 h-3.5" /> Stdin
             </button>
           )}
+          <button
+            onClick={saveSnippet}
+            className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 cursor-pointer"
+            title="Save to Snippets"
+          >
+            <Bookmark className="w-3.5 h-3.5" />
+            {savedMsg || 'Save'}
+          </button>
           <button
             onClick={copyCode}
             className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"

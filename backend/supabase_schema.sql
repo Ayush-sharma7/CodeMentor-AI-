@@ -130,7 +130,63 @@ create policy "Users manage own quiz results" on public.quiz_results
   using ((select auth.uid()) = user_id)
   with check ((select auth.uid()) = user_id);
 
-create policy "Users manage own ai history" on public.ai_history
+-- 7. Interview sessions table
+create table if not exists public.interview_sessions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid references public.users(id) on delete cascade,
+  topic text not null,
+  difficulty text not null check (difficulty in ('Beginner', 'Intermediate', 'Advanced')),
+  question text not null,
+  hint text default '',
+  user_answer text default '',
+  score integer,
+  verdict text default '',
+  feedback jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  evaluated_at timestamptz
+);
+
+-- 8. Saved Python code snippets table
+create table if not exists public.saved_snippets (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid references public.users(id) on delete cascade,
+  title text not null,
+  topic text default 'General',
+  code text not null,
+  notes text default '',
+  is_favorite boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+-- 9. User feedback table
+create table if not exists public.feedback (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid references public.users(id) on delete set null,
+  category text not null default 'suggestion',
+  rating integer not null default 5 check (rating between 1 and 5),
+  message text not null,
+  created_at timestamptz not null default now()
+);
+
+alter table public.interview_sessions enable row level security;
+alter table public.saved_snippets enable row level security;
+alter table public.feedback enable row level security;
+
+create policy "Users manage own interviews" on public.interview_sessions
+  for all to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+
+create policy "Users manage own snippets" on public.saved_snippets
+  for all to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+
+create policy "Users submit own feedback" on public.feedback
+  for insert to authenticated
+  with check ((select auth.uid()) = user_id);
+
+create policy "Users view own ai history" on public.ai_history
   for all to authenticated
   using ((select auth.uid()) = user_id)
   with check ((select auth.uid()) = user_id);

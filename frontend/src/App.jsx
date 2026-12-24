@@ -18,6 +18,8 @@ import {
   Search,
   Briefcase,
   Map,
+  Bookmark,
+  MessageSquarePlus,
 } from 'lucide-react'
 import { api, authStorage } from './api.js'
 import DashboardView from './components/DashboardView.jsx'
@@ -28,6 +30,8 @@ import QuizView from './components/QuizView.jsx'
 import AnalyticsView from './components/AnalyticsView.jsx'
 import InterviewView from './components/InterviewView.jsx'
 import RoadmapView from './components/RoadmapView.jsx'
+import SnippetsView from './components/SnippetsView.jsx'
+import FeedbackModal from './components/FeedbackModal.jsx'
 import ProfileMenu from './components/ProfileMenu.jsx'
 import AuthModal from './components/AuthModal.jsx'
 import ProfileModal from './components/ProfileModal.jsx'
@@ -42,6 +46,7 @@ const NAV_ITEMS = [
   { id: 'quiz', label: 'AI Quiz', icon: HelpCircle },
   { id: 'interview', label: 'Interview Prep', icon: Briefcase },
   { id: 'roadmap', label: 'Roadmap', icon: Map },
+  { id: 'snippets', label: 'Saved Snippets', icon: Bookmark },
   { id: 'analytics', label: 'Analytics', icon: BarChart3 },
 ]
 
@@ -52,6 +57,7 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [quickJumpOpen, setQuickJumpOpen] = useState(false)
+  const [feedbackOpen, setFeedbackOpen] = useState(false)
   const [theme, setTheme] = useState(() => {
     try {
       return localStorage.getItem('cm_theme') === 'light' ? 'light' : 'dark'
@@ -199,6 +205,13 @@ export default function App() {
   const quickJumpItems = [
     ...NAV_ITEMS.map((n) => ({ id: n.id, label: n.label, icon: n.icon, hint: 'View', action: () => setTab(n.id) })),
     {
+      id: 'feedback',
+      label: 'Send Feedback',
+      icon: MessageSquarePlus,
+      hint: 'Action',
+      action: () => setFeedbackOpen(true),
+    },
+    {
       id: 'toggle-theme',
       label: theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode',
       icon: theme === 'dark' ? Sun : Moon,
@@ -328,6 +341,15 @@ export default function App() {
             </button>
 
             <button
+              onClick={() => setFeedbackOpen(true)}
+              className="hidden sm:inline-flex p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 cursor-pointer"
+              title="Send feedback"
+              aria-label="Send feedback"
+            >
+              <MessageSquarePlus className="w-4 h-4" />
+            </button>
+
+            <button
               onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
               className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 cursor-pointer"
               title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
@@ -411,6 +433,13 @@ export default function App() {
                 }}
               />
             )}
+            {tab === 'snippets' && (
+              <SnippetsView
+                onOpenInPlayground={openCodeInPlayground}
+                onAskAI={askAI}
+                onRefreshDashboard={refreshDashboard}
+              />
+            )}
             {tab === 'analytics' && (
               <AnalyticsView data={dashboard} onOpenProblem={openProblemInDsa} />
             )}
@@ -432,6 +461,7 @@ export default function App() {
         onSignOut={handleSignOut}
         onAccountDeleted={handleAccountDeleted}
       />
+      <FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
       <QuickJumpModal
         open={quickJumpOpen}
         items={quickJumpItems}
