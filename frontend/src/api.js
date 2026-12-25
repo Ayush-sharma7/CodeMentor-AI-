@@ -51,7 +51,7 @@ export const api = {
   dashboard: () => request('/dashboard'),
   assistant: (payload) =>
     request('/assistant', { method: 'POST', body: JSON.stringify(payload) }),
-  assistantStream: async (payload, onEvent) => {
+  assistantStream: async (payload, onEvent, options = {}) => {
     const token = authStorage.getToken()
     const res = await fetch(`${API_BASE}/assistant/stream`, {
       method: 'POST',
@@ -60,6 +60,7 @@ export const api = {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify(payload),
+      signal: options.signal,
     })
     if (!res.ok) {
       let msg = `Stream request failed (${res.status})`
@@ -72,7 +73,7 @@ export const api = {
       throw new Error(msg)
     }
     if (!res.body) {
-      const data = await request('/assistant', { method: 'POST', body: JSON.stringify(payload) })
+      const data = await request('/assistant', { method: 'POST', body: JSON.stringify(payload), signal: options.signal })
       onEvent?.({ type: 'done', result: data })
       return data
     }
@@ -89,13 +90,17 @@ export const api = {
       for (const block of parts) {
         const line = block.trim()
         if (!line.startsWith('data: ')) continue
+        let evt
         try {
-          const evt = JSON.parse(line.slice(6))
-          if (evt.type === 'done') finalResult = evt.result
-          onEvent?.(evt)
+          evt = JSON.parse(line.slice(6))
         } catch {
-          // ignore malformed chunk
+          continue
         }
+        if (evt.type === 'error') {
+          throw new Error(evt.detail || 'AI stream error.')
+        }
+        if (evt.type === 'done') finalResult = evt.result
+        onEvent?.(evt)
       }
     }
     return finalResult

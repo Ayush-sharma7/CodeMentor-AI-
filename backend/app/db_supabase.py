@@ -8,7 +8,7 @@ from typing import Any, Dict, List
 import requests
 
 from .auth import hash_password, verify_password
-from .config import SUPABASE_SERVICE_ROLE_KEY, SUPABASE_URL
+from .config import SEED_PROBLEMS_ON_STARTUP, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_URL
 from .dsa_data import DSA_PROBLEMS, DSA_TOPICS
 
 logger = logging.getLogger("codementor.db.supabase")
@@ -44,6 +44,7 @@ class SupabaseDatabase:
         url: str = SUPABASE_URL,
         service_key: str = SUPABASE_SERVICE_ROLE_KEY,
         timeout: int = 8,
+        seed_on_init: bool | None = None,
     ) -> None:
         self.base_url = url.rstrip("/") + "/rest/v1"
         self.timeout = timeout
@@ -56,7 +57,23 @@ class SupabaseDatabase:
         self.seed_status: Dict[str, Any] = {"ok": False, "count": 0, "error": "not-run"}
         self.last_health: Dict[str, Any] = {"ok": False, "missing_tables": [], "checked_tables": 0}
         self.health_check()
-        self._seed_problems()
+        should_seed = SEED_PROBLEMS_ON_STARTUP if seed_on_init is None else seed_on_init
+        if should_seed:
+            self.seed_problems()
+        else:
+            self._check_seed_state()
+
+    def _check_seed_state(self) -> None:
+        try:
+            rows = self._req("GET", "problems", params={"select": "id", "limit": 1}) or []
+            ok = len(rows) > 0
+            self.seed_status = {
+                "ok": ok,
+                "count": len(rows),
+                "error": None if ok else "problems table is empty; run python -m scripts.seed_supabase",
+            }
+        except Exception as exc:
+            self.seed_status = {"ok": False, "count": 0, "error": str(exc)[:200]}
 
     def health_check(self) -> bool:
         """Verify live PostgREST connectivity and existence of all 9 required tables."""
@@ -97,13 +114,18 @@ class SupabaseDatabase:
             return None
         return resp.json()
 
-    def _seed_problems(self) -> None:
+    def seed_problems(self) -> Dict[str, Any]:
+        """Idempotently upsert curated DSA problems (prefer running via scripts/seed_supabase.py)."""
         try:
             self._req("POST", "problems", json_body=DSA_PROBLEMS, prefer="resolution=merge-duplicates,return=minimal")
             self.seed_status = {"ok": True, "count": len(DSA_PROBLEMS), "error": None}
         except Exception as exc:
             self.seed_status = {"ok": False, "count": 0, "error": str(exc)[:200]}
             logger.error("Problem seeding to Supabase FAILED: %s", exc)
+        return dict(self.seed_status)
+
+    def _seed_problems(self) -> None:
+        self.seed_problems()
 
     def _sanitize_user(self, row: Dict[str, Any]) -> Dict[str, Any]:
         d = dict(row)

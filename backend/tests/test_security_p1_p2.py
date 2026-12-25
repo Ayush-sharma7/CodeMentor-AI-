@@ -264,6 +264,67 @@ class SecurityP1P2Test(unittest.TestCase):
             self.assertEqual(not_ready.json()["status"], "not_ready")
             self.assertEqual(not_ready.json()["checks"]["sandbox"], "not_isolated")
 
+    # ── 10. Controlled seeding & AI history failure resilience ──────────────
+    def test_supabase_seed_on_init_disabled_skips_writes(self) -> None:
+        from app import db_supabase as db_supa
+
+        writes = []
+
+        def fake_req(method, url, params=None, json=None, headers=None, timeout=None):
+            if method == "POST":
+                writes.append(url)
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.text = "[]"
+            resp.json.return_value = []
+            return resp
+
+        with patch.object(db_supa.requests, "request", side_effect=fake_req):
+            sdb = db_supa.SupabaseDatabase(
+                url="https://example.supabase.co",
+                service_key="svc-test",
+                seed_on_init=False,
+            )
+            self.assertEqual(writes, [], "Cold start must not run problem upserts when seed_on_init=False")
+            self.assertFalse(sdb.seed_status["ok"])
+            self.assertIn("empty", sdb.seed_status["error"].lower())
+
+    def test_ai_assistant_and_stream_survive_history_write_failure(self) -> None:
+        from app import main as main_mod
+
+        su = self.client.post(
+            "/api/auth/signup",
+            json={"full_name": "Hist Fail", "email": "histfail@test.dev", "password": "StrongPass123!"},
+        )
+        self.assertEqual(su.status_code, 200)
+        hdr = {"Authorization": f"Bearer {su.json()['token']}"}
+        try:
+            with patch.object(main_mod.db, "record_ai_history", side_effect=RuntimeError("db write failed")):
+                r = self.client.post(
+                    "/api/assistant",
+                    headers=hdr,
+                    json={"mode": "explain", "code": "x = 1", "level": "beginner"},
+                )
+                self.assertEqual(r.status_code, 200)
+                self.assertFalse(r.json()["history_saved"])
+                self.assertIn("history_warning", r.json())
+
+                rs = self.client.post(
+                    "/api/assistant/stream",
+                    headers=hdr,
+                    json={"mode": "explain", "code": "y = 2", "level": "beginner"},
+                )
+                self.assertEqual(rs.status_code, 200)
+                done_evts = [
+                    json.loads(line[6:])["result"]
+                    for line in rs.text.splitlines()
+                    if line.startswith("data: ") and '"type": "done"' in line
+                ]
+                self.assertEqual(len(done_evts), 1)
+                self.assertFalse(done_evts[0]["history_saved"])
+        finally:
+            self.client.delete("/api/auth/account", headers=hdr)
+
 
 if __name__ == "__main__":
     unittest.main()

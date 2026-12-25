@@ -190,16 +190,30 @@ class CriticalBugfixesTest(unittest.TestCase):
         )
         self.assertEqual(self.client.delete("/api/auth/account").status_code, 401)
 
-    # ── 7. Health check reports accurate DB provider, health, and 9 tables ──
+    # ── 7. Public health is minimal; admin diagnostics reports full status ──
     def test_health_endpoint_reports_real_status(self) -> None:
+        from app import main as main_mod
+
         r = self.client.get("/api/health")
         self.assertEqual(r.status_code, 200)
         data = r.json()
         self.assertEqual(data["status"], "ok")
         self.assertEqual(data["db_provider"], "sqlite")
-        self.assertTrue(data["db_healthy"])
-        self.assertEqual(data["db_table_count"], 9)
         self.assertFalse(data["sandbox_isolated"])
+        # Internal security/config flags must NOT leak on public /api/health
+        self.assertNotIn("auth_secret_configured", data)
+        self.assertNotIn("admin_configured", data)
+        self.assertNotIn("supabase_configured", data)
+
+        # Admin diagnostics endpoint enforces admin auth and exposes real flags
+        self.assertEqual(self.client.get("/api/health/diagnostics").status_code, 401)
+        with patch.object(main_mod, "ADMIN_API_KEY", "diag-admin-key"):
+            diag = self.client.get("/api/health/diagnostics", headers={"X-Admin-Key": "diag-admin-key"})
+            self.assertEqual(diag.status_code, 200)
+            dd = diag.json()
+            self.assertTrue(dd["db_healthy"])
+            self.assertEqual(dd["db_table_count"], 9)
+            self.assertIn("auth_secret_configured", dd)
 
     # ── 8. REQUIRE_PERSISTENT_DB fails closed on startup ────────────────────
     def test_require_persistent_db_fails_without_supabase_creds(self) -> None:

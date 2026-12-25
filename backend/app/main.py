@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hmac
+import json as _json
+import logging as _logging
 import re
 import time as _time
 from collections import OrderedDict
@@ -470,6 +472,35 @@ def health_ready():
 
 @app.get("/api/health")
 def health() -> Dict[str, Any]:
+    """Minimal public health summary for the UI (no internal security/config flags)."""
+    sb = get_sandbox_info()
+    db_healthy = True
+    try:
+        db.health_check()
+    except Exception:
+        db_healthy = False
+        metrics.record_db_error()
+    return {
+        "status": "ok" if db_healthy else "degraded",
+        "service": "CodeMentor AI",
+        "language_support": SUPPORTED_LANGUAGES,
+        "ai_provider": AI_PROVIDER,
+        "db_provider": ACTIVE_DB_PROVIDER,
+        "sandbox_mode": sb["mode"],
+        "sandbox_isolated": sb["is_hard_isolated"],
+        "sandbox_note": sb["isolation_note"],
+        "rag_documents": len(rag.list_documents()),
+        "rag_chunks": len(rag.chunks),
+    }
+
+
+@app.get("/api/health/diagnostics")
+def health_diagnostics(
+    authorization: Optional[str] = Header(default=None),
+    x_admin_key: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    """Admin-only internal diagnostics (never exposes secret values)."""
+    _require_admin(authorization=authorization, x_admin_key=x_admin_key)
     sb = get_sandbox_info()
     db_healthy = True
     try:
@@ -478,25 +509,22 @@ def health() -> Dict[str, Any]:
         db_healthy = False
         metrics.record_db_error()
     seed_status = getattr(db, "seed_status", {"ok": True})
+    last_health = getattr(db, "last_health", {"missing_tables": []})
     return {
         "status": "ok" if db_healthy else "degraded",
-        "service": "CodeMentor AI",
-        "language_support": SUPPORTED_LANGUAGES,
-        "ai_provider": AI_PROVIDER,
         "db_provider": ACTIVE_DB_PROVIDER,
         "db_healthy": db_healthy,
         "db_seed_ok": bool(seed_status.get("ok", True)),
+        "db_seed_error": seed_status.get("error"),
         "db_table_count": 9,
+        "missing_tables": last_health.get("missing_tables", []),
         "supabase_configured": SUPABASE_CONFIGURED,
         "auth_secret_configured": AUTH_SECRET_CONFIGURED,
         "admin_configured": bool(ADMIN_API_KEY or ADMIN_EMAILS),
-        "sandbox_mode": sb["mode"],
-        "sandbox_isolated": sb["is_hard_isolated"],
         "require_isolated_sandbox": REQUIRE_ISOLATED_SANDBOX,
         "require_persistent_db": REQUIRE_PERSISTENT_DB,
-        "sandbox_note": sb["isolation_note"],
-        "rag_documents": len(rag.list_documents()),
-        "rag_chunks": len(rag.chunks),
+        "sandbox_mode": sb["mode"],
+        "sandbox_isolated": sb["is_hard_isolated"],
     }
 
 
@@ -556,21 +584,28 @@ def run_assistant(
     user_quota.record(subject, _tok)
     metrics.record_ai(_ms, _tok, cache_hit=bool(result.get("cache_hit")))
     if user_id:
-        db.record_ai_history(
-            mode=req.mode,
-            prompt_or_code=req.prompt if req.mode == "generate" else req.code,
-            language="python",
-            response={
-                "summary": result.get("summary", ""),
-                "hints": result.get("hints", []),
-            },
-            rag_sources=[
-                {"source": s["source"], "title": s["title"], "score": s["score"]}
-                for s in result.get("rag_sources", [])
-            ],
-            provider=result.get("provider", "demo"),
-            user_id=user_id,
-        )
+        try:
+            db.record_ai_history(
+                mode=req.mode,
+                prompt_or_code=req.prompt if req.mode == "generate" else req.code,
+                language="python",
+                response={
+                    "summary": result.get("summary", ""),
+                    "hints": result.get("hints", []),
+                },
+                rag_sources=[
+                    {"source": s["source"], "title": s["title"], "score": s["score"]}
+                    for s in result.get("rag_sources", [])
+                ],
+                provider=result.get("provider", "demo"),
+                user_id=user_id,
+            )
+            result["history_saved"] = True
+        except Exception as exc:
+            metrics.record_db_error()
+            _logging.getLogger("codementor.db").warning("Failed to persist AI history: %s", exc)
+            result["history_saved"] = False
+            result["history_warning"] = "Response generated, but conversation history could not be saved."
     return result
 
 
@@ -587,45 +622,61 @@ def stream_assistant(
         metrics.record_ai_quota_block()
         raise HTTPException(status_code=429, detail=quota_msg)
 
-    def event_gen():
+    async def event_gen():
         _t0 = _time.perf_counter()
         final_result = None
-        for event in ai_engine.stream_run(
-            mode=req.mode,
-            code=req.code,
-            prompt=req.prompt,
-            language="python",
-            error_output=req.error_output,
-            level=req.level,
-        ):
-            if '"type": "done"' in event:
-                try:
-                    import json as _json
-                    final_result = _json.loads(event.removeprefix("data: ").strip()).get("result")
-                except Exception:
-                    pass
-            yield event
+        try:
+            for event in ai_engine.stream_run(
+                mode=req.mode,
+                code=req.code,
+                prompt=req.prompt,
+                language="python",
+                error_output=req.error_output,
+                level=req.level,
+            ):
+                if await request.is_disconnected():
+                    _logging.getLogger("codementor.ai").info("SSE client disconnected; cancelling stream.")
+                    return
+                if '"type": "done"' in event:
+                    try:
+                        final_result = _json.loads(event.removeprefix("data: ").strip()).get("result")
+                    except Exception:
+                        pass
+                    if final_result and user_id:
+                        try:
+                            db.record_ai_history(
+                                mode=req.mode,
+                                prompt_or_code=req.prompt if req.mode == "generate" else req.code,
+                                language="python",
+                                response={
+                                    "summary": final_result.get("summary", ""),
+                                    "hints": final_result.get("hints", []),
+                                },
+                                rag_sources=[
+                                    {"source": s["source"], "title": s["title"], "score": s["score"]}
+                                    for s in final_result.get("rag_sources", [])
+                                ],
+                                provider=final_result.get("provider", "demo"),
+                                user_id=user_id,
+                            )
+                            final_result["history_saved"] = True
+                        except Exception as exc:
+                            metrics.record_db_error()
+                            _logging.getLogger("codementor.db").warning("Failed to persist streamed AI history: %s", exc)
+                            final_result["history_saved"] = False
+                            final_result["history_warning"] = "Response generated, but conversation history could not be saved."
+                        event = f"data: {_json.dumps({'type': 'done', 'result': final_result})}\n\n"
+                yield event
+        except Exception as exc:
+            _logging.getLogger("codementor.ai").error("SSE stream error: %s", exc)
+            yield f"data: {_json.dumps({'type': 'error', 'detail': 'AI stream interrupted. Please retry.'})}\n\n"
+            return
+
         if final_result:
             _ms = round((_time.perf_counter() - _t0) * 1000, 1)
             _tok = final_result.get("usage", {}).get("total_tokens", 0)
             user_quota.record(subject, _tok)
             metrics.record_ai(_ms, _tok, cache_hit=bool(final_result.get("cache_hit")))
-            if user_id:
-                db.record_ai_history(
-                    mode=req.mode,
-                    prompt_or_code=req.prompt if req.mode == "generate" else req.code,
-                    language="python",
-                    response={
-                        "summary": final_result.get("summary", ""),
-                        "hints": final_result.get("hints", []),
-                    },
-                    rag_sources=[
-                        {"source": s["source"], "title": s["title"], "score": s["score"]}
-                        for s in final_result.get("rag_sources", [])
-                    ],
-                    provider=final_result.get("provider", "demo"),
-                    user_id=user_id,
-                )
 
     return StreamingResponse(event_gen(), media_type="text/event-stream")
 

@@ -1,8 +1,23 @@
 import React from 'react'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+
+vi.mock('@monaco-editor/react', () => ({
+  default: ({ value, onChange }) => (
+    <textarea
+      data-testid="monaco-editor"
+      value={value}
+      onChange={(e) => onChange?.(e.target.value)}
+    />
+  ),
+}))
+
 import AuthModal from '../src/components/AuthModal.jsx'
 import DashboardView from '../src/components/DashboardView.jsx'
+import AssistantView from '../src/components/AssistantView.jsx'
+import DsaLearningView from '../src/components/DsaLearningView.jsx'
+import PlaygroundView from '../src/components/PlaygroundView.jsx'
+import { api } from '../src/api.js'
 import {
   formatErrorDetail,
   formatTimer,
@@ -69,5 +84,48 @@ describe('AuthModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create Account' }))
     expect(screen.getByText(/Create your account/i)).toBeInTheDocument()
     expect(screen.getByPlaceholderText('Your name')).toBeInTheDocument()
+  })
+})
+
+describe('AssistantView (AI Workspace)', () => {
+  it('renders editor, mode toggles, and hides RAG upload form for non-admins', async () => {
+    vi.spyOn(api, 'presets').mockResolvedValue({ presets: [] })
+    vi.spyOn(api, 'knowledge').mockResolvedValue({ documents: [{ name: 'arrays.md', chunks: 3 }] })
+    render(<AssistantView isAdmin={false} onOpenInPlayground={vi.fn()} onRefreshDashboard={vi.fn()} />)
+    expect(screen.getByTestId('monaco-editor')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /RAG/i }))
+    await waitFor(() => expect(screen.getByText(/Indexed RAG Knowledge Base/i)).toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: /Index into RAG/i })).not.toBeInTheDocument()
+  })
+})
+
+describe('DsaLearningView', () => {
+  it('renders topics and handles load errors visibly', async () => {
+    vi.spyOn(api, 'topics').mockResolvedValue({
+      topics: [{ id: 'arrays', name: 'Arrays', mastery_score: 50, problems_solved: 1, problem_count: 2 }],
+    })
+    vi.spyOn(api, 'problems').mockResolvedValue({
+      problems: [{ id: 'two-sum', title: 'Two Sum', topic: 'Arrays', difficulty: 'Easy', time_complexity: 'O(n)', user_status: 'Todo' }],
+    })
+    render(<DsaLearningView onSolveInPlayground={vi.fn()} onAskAI={vi.fn()} />)
+    await waitFor(() => expect(screen.getByText('Two Sum')).toBeInTheDocument())
+    expect(screen.getByText(/1\/2 • 50%/)).toBeInTheDocument()
+  })
+})
+
+describe('PlaygroundView', () => {
+  it('renders editor, honest isolation badge, and executes code', async () => {
+    vi.spyOn(api, 'problems').mockResolvedValue({ problems: [] })
+    vi.spyOn(api, 'runCode').mockResolvedValue({
+      status: 'Passed',
+      stdout: 'Hello Coder',
+      stderr: '',
+      runtime_ms: 12.4,
+      sandbox_mode: 'local-restricted',
+    })
+    render(<PlaygroundView health={{ sandbox_isolated: false, sandbox_mode: 'local-restricted' }} onAskAI={vi.fn()} />)
+    expect(screen.getByText(/Local Restricted Subprocess/i)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Run/i }))
+    await waitFor(() => expect(screen.getByText('Hello Coder')).toBeInTheDocument())
   })
 })

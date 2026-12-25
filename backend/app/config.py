@@ -22,6 +22,9 @@ SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "").strip()
 SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
 SUPABASE_CONFIGURED = bool(SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY)
 REQUIRE_PERSISTENT_DB = os.getenv("REQUIRE_PERSISTENT_DB", "false").strip().lower() == "true"
+SEED_PROBLEMS_ON_STARTUP = (
+    os.getenv("SEED_PROBLEMS_ON_STARTUP", "false" if IS_PRODUCTION else "true").strip().lower() == "true"
+)
 
 AUTH_SECRET = os.getenv("AUTH_SECRET", "").strip()
 AUTH_SECRET_CONFIGURED = bool(AUTH_SECRET)
