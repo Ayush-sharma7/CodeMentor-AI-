@@ -106,6 +106,8 @@ class SupabaseDatabase:
                     "consume_once",
                     "release_consumed",
                     "record_ai_quota_usage",
+                    "reserve_ai_quota",
+                    "add_ai_quota_tokens",
                 ):
                     if not deps.get(rpc_name):
                         missing_rpcs.append(rpc_name)
@@ -670,6 +672,48 @@ class SupabaseDatabase:
 
     def clear_ai_quota(self) -> None:
         self._req("DELETE", "ai_daily_usage", params={"subject": "neq.__never__"}, prefer="return=minimal")
+
+    def reserve_ai_quota(
+        self,
+        subject: str,
+        usage_date: str,
+        max_requests: int,
+        max_tokens: int,
+    ) -> tuple[bool, str, int, int]:
+        """Atomically reserve 1 AI request slot via Postgres RPC before calling Gemini."""
+        res = self._req(
+            "POST",
+            "rpc/reserve_ai_quota",
+            json_body={
+                "p_subject": subject,
+                "p_usage_date": usage_date,
+                "p_max_requests": int(max_requests),
+                "p_max_tokens": int(max_tokens),
+            },
+        )
+        if not isinstance(res, dict):
+            raise RuntimeError("Invalid reserve_ai_quota RPC response.")
+        return (
+            bool(res.get("allowed", False)),
+            str(res.get("reason", "")),
+            int(res.get("requests", 0)),
+            int(res.get("tokens", 0)),
+        )
+
+    def add_ai_quota_tokens(self, subject: str, usage_date: str, add_tokens: int) -> tuple[int, int]:
+        """Add real consumed token count via Postgres RPC after Gemini responds."""
+        res = self._req(
+            "POST",
+            "rpc/add_ai_quota_tokens",
+            json_body={
+                "p_subject": subject,
+                "p_usage_date": usage_date,
+                "p_add_tokens": max(0, int(add_tokens)),
+            },
+        )
+        if isinstance(res, dict):
+            return int(res.get("requests", 0)), int(res.get("tokens", 0))
+        return 0, 0
 
     # ── Shared Multi-Instance Rate Limiting ──────────────────────────────────
     def check_and_increment_rate_limit(self, bucket_key: str, limit: int, window_seconds: int = 60) -> bool:

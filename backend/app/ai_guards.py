@@ -160,6 +160,59 @@ class UserAIQuota:
             self._usage[user_id] = (today, reqs + 1, tok + delta)
             self._usage.move_to_end(user_id)
 
+    def reserve(self, user_id: str) -> Tuple[bool, str]:
+        """Atomically check limits and reserve 1 request slot in a single DB operation."""
+        today = self._today()
+        if self._store is not None and hasattr(self._store, "reserve_ai_quota"):
+            try:
+                allowed, reason, _, _ = self._store.reserve_ai_quota(
+                    user_id, today, self.max_requests, self.max_tokens
+                )
+            except Exception as exc:
+                raise QuotaStoreError(f"Persistent AI quota reservation failed: {exc}") from exc
+            if allowed:
+                return True, ""
+            if reason == "token_limit":
+                return False, f"Daily AI token budget reached ({self.max_tokens} tokens/day)."
+            return False, f"Daily AI request quota reached ({self.max_requests}/day)."
+
+        if IS_PRODUCTION:
+            raise QuotaStoreError("Persistent AI quota store is not configured in production.")
+
+        with self._lock:
+            self._prune_unlocked(today)
+            day, reqs, tokens = self._usage.get(user_id, (today, 0, 0))
+            if day != today:
+                reqs, tokens = 0, 0
+            if reqs >= self.max_requests:
+                return False, f"Daily AI request quota reached ({self.max_requests}/day)."
+            if tokens >= self.max_tokens:
+                return False, f"Daily AI token budget reached ({self.max_tokens} tokens/day)."
+            self._usage[user_id] = (today, reqs + 1, tokens)
+            self._usage.move_to_end(user_id)
+            return True, ""
+
+    def add_tokens(self, user_id: str, tokens: int) -> None:
+        """Add real token usage after Gemini responds without incrementing request count."""
+        today = self._today()
+        delta = max(0, int(tokens))
+        if delta == 0:
+            return
+        if self._store is not None and hasattr(self._store, "add_ai_quota_tokens"):
+            try:
+                self._store.add_ai_quota_tokens(user_id, today, delta)
+                return
+            except Exception as exc:
+                raise QuotaStoreError(f"Persistent AI token accounting failed: {exc}") from exc
+        if IS_PRODUCTION:
+            raise QuotaStoreError("Persistent AI quota store is not configured in production.")
+        with self._lock:
+            day, reqs, tok = self._usage.get(user_id, (today, 0, 0))
+            if day != today:
+                reqs, tok = 0, 0
+            self._usage[user_id] = (today, reqs, tok + delta)
+            self._usage.move_to_end(user_id)
+
     def reset(self) -> None:
         with self._lock:
             self._usage.clear()

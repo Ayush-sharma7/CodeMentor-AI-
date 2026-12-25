@@ -289,6 +289,8 @@ class SecurityP1P2Test(unittest.TestCase):
                     "consume_once": True,
                     "release_consumed": True,
                     "record_ai_quota_usage": True,
+                    "reserve_ai_quota": True,
+                    "add_ai_quota_tokens": True,
                 }
                 resp.text = str(payload)
                 resp.json.return_value = payload
@@ -385,6 +387,8 @@ class SecurityP1P2Test(unittest.TestCase):
                     "consume_once": True,
                     "release_consumed": True,
                     "record_ai_quota_usage": True,
+                    "reserve_ai_quota": True,
+                    "add_ai_quota_tokens": True,
                 }
                 resp.text = str(payload)
                 resp.json.return_value = payload

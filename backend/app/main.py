@@ -579,10 +579,11 @@ def get_dashboard(authorization: Optional[str] = Header(default=None)) -> Dict[s
     return summary
 
 
-def _check_ai_quota_or_raise(request: Request, user_id: Optional[str]) -> str:
+def _reserve_ai_quota_or_raise(request: Request, user_id: Optional[str]) -> str:
+    """Atomically reserve 1 AI request slot BEFORE calling Gemini (503 if store fails, 429 if over limit)."""
     subject = _quota_subject(request, user_id)
     try:
-        ok, quota_msg = user_quota.check(subject)
+        ok, quota_msg = user_quota.reserve(subject)
     except QuotaStoreError as exc:
         metrics.record_db_error()
         raise HTTPException(status_code=503, detail="AI quota store temporarily unavailable.") from exc
@@ -592,12 +593,15 @@ def _check_ai_quota_or_raise(request: Request, user_id: Optional[str]) -> str:
     return subject
 
 
-def _record_ai_quota_safe(subject: str, tokens: int) -> None:
+def _add_ai_quota_tokens_safe(subject: str, tokens: int) -> None:
+    """Add real token consumption after Gemini responds (never double-counts requests)."""
+    if not tokens:
+        return
     try:
-        user_quota.record(subject, tokens)
+        user_quota.add_tokens(subject, tokens)
     except QuotaStoreError as exc:
         metrics.record_db_error()
-        _logging.getLogger("codementor.ai").warning("Failed to persist AI quota usage: %s", exc)
+        _logging.getLogger("codementor.ai").warning("Failed to persist AI token usage: %s", exc)
 
 
 # ── AI Coding Assistant (Explain / Debug / Optimize / Generate / TestCases) ─
@@ -608,7 +612,7 @@ def run_assistant(
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     user_id = _get_auth_user_id_or_none(authorization)
-    subject = _check_ai_quota_or_raise(request, user_id)
+    subject = _reserve_ai_quota_or_raise(request, user_id)
     _t0 = _time.perf_counter()
     result = ai_engine.run(
         mode=req.mode,
@@ -619,8 +623,8 @@ def run_assistant(
         level=req.level,
     )
     _ms = round((_time.perf_counter() - _t0) * 1000, 1)
-    _tok = result.get("usage", {}).get("total_tokens", 0)
-    _record_ai_quota_safe(subject, _tok)
+    _tok = 0 if result.get("cache_hit") else result.get("usage", {}).get("total_tokens", 0)
+    _add_ai_quota_tokens_safe(subject, _tok)
     metrics.record_ai(_ms, _tok, cache_hit=bool(result.get("cache_hit")))
     if user_id:
         try:
@@ -655,7 +659,7 @@ def stream_assistant(
     authorization: Optional[str] = Header(default=None),
 ) -> StreamingResponse:
     user_id = _get_auth_user_id_or_none(authorization)
-    subject = _check_ai_quota_or_raise(request, user_id)
+    subject = _reserve_ai_quota_or_raise(request, user_id)
 
     async def event_gen():
         _t0 = _time.perf_counter()
@@ -709,8 +713,8 @@ def stream_assistant(
 
         if final_result:
             _ms = round((_time.perf_counter() - _t0) * 1000, 1)
-            _tok = final_result.get("usage", {}).get("total_tokens", 0)
-            _record_ai_quota_safe(subject, _tok)
+            _tok = 0 if final_result.get("cache_hit") else final_result.get("usage", {}).get("total_tokens", 0)
+            _add_ai_quota_tokens_safe(subject, _tok)
             metrics.record_ai(_ms, _tok, cache_hit=bool(final_result.get("cache_hit")))
 
     return StreamingResponse(event_gen(), media_type="text/event-stream")
@@ -728,7 +732,7 @@ def follow_up_chat(
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     user_id = _get_auth_user_id_or_none(authorization)
-    subject = _check_ai_quota_or_raise(request, user_id)
+    subject = _reserve_ai_quota_or_raise(request, user_id)
     _t0 = _time.perf_counter()
     res = ai_engine.chat(
         question=req.question,
@@ -737,7 +741,7 @@ def follow_up_chat(
         history=req.history,
     )
     _tok = res.get("usage", {}).get("total_tokens", 0)
-    _record_ai_quota_safe(subject, _tok)
+    _add_ai_quota_tokens_safe(subject, _tok)
     metrics.record_ai(round((_time.perf_counter() - _t0) * 1000, 1), _tok, cache_hit=False)
     return res
 
@@ -1029,12 +1033,12 @@ def generate_quiz(
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     user_id = _get_auth_user_id_or_none(authorization)
-    subject = _check_ai_quota_or_raise(request, user_id)
+    subject = _reserve_ai_quota_or_raise(request, user_id)
     _t0 = _time.perf_counter()
     gen = ai_engine.generate_quiz_with_meta(topic=req.topic, difficulty=req.difficulty, count=req.count)
     raw_qs = gen["questions"]
     _tok = gen.get("usage", {}).get("total_tokens", 0)
-    _record_ai_quota_safe(subject, _tok)
+    _add_ai_quota_tokens_safe(subject, _tok)
     metrics.record_ai(round((_time.perf_counter() - _t0) * 1000, 1), _tok, cache_hit=False)
     safe_qs = [
         {"id": str(q["id"]), "topic": q["topic"], "question": q["question"], "options": q["options"]}
@@ -1147,7 +1151,7 @@ def start_interview(
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     user_id = _require_user_id(authorization)
-    subject = _check_ai_quota_or_raise(request, user_id)
+    subject = _reserve_ai_quota_or_raise(request, user_id)
     _t0 = _time.perf_counter()
     recent = db.get_interview_history(limit=10, user_id=user_id)
     exclude = [h.get("question", "") for h in recent if h.get("topic") == req.topic]
@@ -1155,7 +1159,7 @@ def start_interview(
         topic=req.topic, difficulty=req.difficulty, exclude_questions=exclude
     )
     _tok = picked.get("usage", {}).get("total_tokens", 0)
-    _record_ai_quota_safe(subject, _tok)
+    _add_ai_quota_tokens_safe(subject, _tok)
     metrics.record_ai(round((_time.perf_counter() - _t0) * 1000, 1), _tok, cache_hit=False)
     session = db.create_interview_session(
         user_id=user_id,
@@ -1180,13 +1184,13 @@ def evaluate_interview(
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     user_id = _require_user_id(authorization)
-    subject = _check_ai_quota_or_raise(request, user_id)
-    _t0 = _time.perf_counter()
-    # Find session to get topic/difficulty/question
+    # Find session before reserving quota so invalid session IDs don't consume slots
     history = db.get_interview_history(limit=50, user_id=user_id)
     target = next((h for h in history if h["id"] == req.session_id), None)
     if not target:
         raise HTTPException(status_code=404, detail="Interview session not found.")
+    subject = _reserve_ai_quota_or_raise(request, user_id)
+    _t0 = _time.perf_counter()
     ev = ai_engine.evaluate_interview_answer(
         topic=target["topic"],
         difficulty=target["difficulty"],
@@ -1194,7 +1198,7 @@ def evaluate_interview(
         user_answer=req.answer,
     )
     _tok = ev.get("usage", {}).get("total_tokens", 0)
-    _record_ai_quota_safe(subject, _tok)
+    _add_ai_quota_tokens_safe(subject, _tok)
     metrics.record_ai(round((_time.perf_counter() - _t0) * 1000, 1), _tok, cache_hit=False)
     saved = db.save_interview_evaluation(
         session_id=req.session_id,

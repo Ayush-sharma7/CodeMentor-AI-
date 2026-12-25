@@ -256,6 +256,83 @@ class Phase1SecurityTests(unittest.TestCase):
             self.assertEqual(eval_res.status_code, 200)
             self.assertTrue(eval_res.json().get("ai_unavailable"))
 
+    # ── 6. Atomic AI quota reserve before Gemini + no call on store failure ─
+    def test_ai_quota_concurrent_reserve_blocks_overflow_before_gemini(self) -> None:
+        import threading
+
+        _, hdr = self._signup("concurrent_quota@test.dev")
+        orig_max_req = user_quota.max_requests
+        user_quota.max_requests = 2
+        gemini_calls = []
+        call_lock = threading.Lock()
+
+        def slow_gemini(prompt: str, model_name: str | None = None):
+            with call_lock:
+                gemini_calls.append(1)
+            main_mod._time.sleep(0.08)
+            return (
+                '[{"id":"c1","topic":"Arrays","question":"Q?","options":["A","B","C","D"],"answer_index":0,"explanation":"E"}]',
+                {"prompt_tokens": 40, "completion_tokens": 60, "total_tokens": 100, "estimated": False},
+            )
+
+        try:
+            with patch.object(main_mod.ai_engine, "use_gemini", True), \
+                 patch.object(main_mod.ai_engine, "_call_gemini", side_effect=slow_gemini):
+
+                def hit_quiz(_: int) -> int:
+                    return self.client.post(
+                        "/api/quiz/generate",
+                        headers=hdr,
+                        json={"topic": "Arrays", "difficulty": "Beginner", "count": 1},
+                    ).status_code
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+                    statuses = list(pool.map(hit_quiz, range(6)))
+
+            self.assertEqual(statuses.count(200), 2, f"Expected exactly 2 allowed requests, got {statuses}")
+            self.assertEqual(statuses.count(429), 4, f"Expected 4 quota-blocked requests, got {statuses}")
+            self.assertEqual(len(gemini_calls), 2, f"Gemini must only be called for reserved requests, got {len(gemini_calls)}")
+
+            today = main_mod._time.strftime("%Y-%m-%d", main_mod._time.gmtime())
+            reqs, toks = self.test_db.get_ai_quota_usage(self._get_subjects()[0], today)
+            self.assertEqual(reqs, 2)
+            self.assertEqual(toks, 200)
+        finally:
+            user_quota.max_requests = orig_max_req
+
+    def test_ai_quota_store_failure_returns_503_and_skips_gemini(self) -> None:
+        _, hdr = self._signup("quota_down@test.dev")
+        with patch.object(self.test_db, "reserve_ai_quota", side_effect=RuntimeError("db unreachable")), \
+             patch.object(main_mod.ai_engine, "use_gemini", True), \
+             patch.object(main_mod.ai_engine, "_call_gemini") as mock_gemini:
+            for endpoint, body in (
+                ("/api/assistant", {"mode": "explain", "code": "print(1)", "level": "beginner"}),
+                ("/api/chat", {"question": "Why?", "code": "print(1)"}),
+                ("/api/quiz/generate", {"topic": "Arrays", "difficulty": "Beginner", "count": 1}),
+                ("/api/interview/start", {"topic": "Arrays", "difficulty": "Beginner"}),
+            ):
+                resp = self.client.post(endpoint, headers=hdr, json=body)
+                self.assertEqual(resp.status_code, 503, f"Expected 503 on {endpoint}, got {resp.status_code}")
+            mock_gemini.assert_not_called()
+
+    def test_ai_quota_atomic_reserve_then_add_tokens_db_parity(self) -> None:
+        from app.ai_guards import UserAIQuota
+
+        db_a = LocalDatabase(db_path=self.db_path)
+        db_b = LocalDatabase(db_path=self.db_path)
+        qa = UserAIQuota(max_requests=2, max_tokens=150)
+        qb = UserAIQuota(max_requests=2, max_tokens=150)
+        qa.configure_store(db_a)
+        qb.configure_store(db_b)
+
+        ok1, _ = qa.reserve("user:tok")
+        self.assertTrue(ok1)
+        qa.add_tokens("user:tok", 160)  # Exceeds token budget of 150
+
+        ok2, msg2 = qb.reserve("user:tok")
+        self.assertFalse(ok2, "Second reserve across instance must reject when token budget exceeded.")
+        self.assertIn("token", msg2.lower())
+
 
 if __name__ == "__main__":
     unittest.main()

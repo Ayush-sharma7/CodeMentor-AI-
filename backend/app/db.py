@@ -1071,6 +1071,91 @@ class LocalDatabase:
         with self._connect() as conn:
             conn.execute("DELETE FROM ai_daily_usage")
 
+    def reserve_ai_quota(
+        self,
+        subject: str,
+        usage_date: str,
+        max_requests: int,
+        max_tokens: int,
+    ) -> tuple[bool, str, int, int]:
+        """Atomically reserve 1 AI request slot BEFORE calling Gemini.
+
+        Returns (allowed, reason, current_requests, current_tokens).
+        Uses BEGIN IMMEDIATE + single conditional UPSERT so concurrent threads
+        and processes cannot exceed max_requests or max_tokens.
+        """
+        if max_requests <= 0:
+            return False, "request_limit", 0, 0
+        if max_tokens <= 0:
+            return False, "token_limit", 0, 0
+
+        now_iso = _now_iso()
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%d")
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM ai_daily_usage WHERE usage_date < ?", (cutoff,))
+            cur = conn.execute(
+                """
+                INSERT INTO ai_daily_usage (subject, usage_date, requests, tokens, updated_at)
+                VALUES (?, ?, 1, 0, ?)
+                ON CONFLICT(subject, usage_date) DO UPDATE SET
+                    requests = ai_daily_usage.requests + 1,
+                    updated_at = excluded.updated_at
+                WHERE ai_daily_usage.requests < ? AND ai_daily_usage.tokens < ?
+                """,
+                (subject, usage_date, now_iso, int(max_requests), int(max_tokens)),
+            )
+            row = conn.execute(
+                "SELECT requests, tokens FROM ai_daily_usage WHERE subject = ? AND usage_date = ?",
+                (subject, usage_date),
+            ).fetchone()
+            conn.execute("COMMIT")
+            reqs = int(row["requests"]) if row else 0
+            toks = int(row["tokens"]) if row else 0
+            if cur.rowcount > 0:
+                return True, "", reqs, toks
+            reason = "request_limit" if reqs >= max_requests else "token_limit"
+            return False, reason, reqs, toks
+        except Exception:
+            with contextlib.suppress(Exception):
+                conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
+    def add_ai_quota_tokens(self, subject: str, usage_date: str, add_tokens: int) -> tuple[int, int]:
+        """Add real consumed token count AFTER Gemini responds (does NOT increment requests)."""
+        now_iso = _now_iso()
+        delta = max(0, int(add_tokens))
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """
+                INSERT INTO ai_daily_usage (subject, usage_date, requests, tokens, updated_at)
+                VALUES (?, ?, 0, ?, ?)
+                ON CONFLICT(subject, usage_date) DO UPDATE SET
+                    tokens = ai_daily_usage.tokens + excluded.tokens,
+                    updated_at = excluded.updated_at
+                """,
+                (subject, usage_date, delta, now_iso),
+            )
+            row = conn.execute(
+                "SELECT requests, tokens FROM ai_daily_usage WHERE subject = ? AND usage_date = ?",
+                (subject, usage_date),
+            ).fetchone()
+            conn.execute("COMMIT")
+            return (int(row["requests"]), int(row["tokens"])) if row else (0, 0)
+        except Exception:
+            with contextlib.suppress(Exception):
+                conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
     # ── Shared Multi-Instance Rate Limiting ──────────────────────────────────
     def check_and_increment_rate_limit(self, bucket_key: str, limit: int, window_seconds: int = 60) -> bool:
         """Atomically increment fixed-window counter. Returns True if allowed, False if limited."""
