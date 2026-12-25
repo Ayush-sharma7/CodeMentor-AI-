@@ -15,6 +15,10 @@ TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7  # 7 days
 _MIN_PROD_SECRET_LEN = 32
 _MAX_REVOCATION_ENTRIES = 10000
 
+
+class RevocationStoreError(RuntimeError):
+    """Raised when the persistent session revocation store is unavailable."""
+
 _COMMON_WEAK_PASSWORDS = {
     "password",
     "password1",
@@ -185,15 +189,24 @@ def verify_token(token: str) -> Optional[Dict[str, Any]]:
             return None
         jti = str(data.get("jti") or "")
 
-        # Check persistent shared revocation store first (cross-instance safe)
-        if _REVOCATION_STORE is not None:
-            if jti and _REVOCATION_STORE.is_jti_revoked(jti):
-                return None
-            invalid_before = _REVOCATION_STORE.get_user_invalid_before(sub)
-            if invalid_before is not None and iat <= invalid_before:
-                return None
+        # Check persistent shared revocation store (never silently fall back in production)
+        is_prod = bool(os.getenv("VERCEL", "").strip()) or os.getenv("ENV", "").strip().lower() == "production"
+        if _REVOCATION_STORE is None:
+            if is_prod:
+                raise RevocationStoreError("Persistent session revocation store is not configured in production.")
+        else:
+            try:
+                if jti and _REVOCATION_STORE.is_jti_revoked(jti):
+                    return None
+                invalid_before = _REVOCATION_STORE.get_user_invalid_before(sub)
+                if invalid_before is not None and iat <= invalid_before:
+                    return None
+            except RevocationStoreError:
+                raise
+            except Exception as exc:
+                raise RevocationStoreError(f"Persistent session revocation check failed: {exc}") from exc
 
-        # Also check process-local bounded cache
+        # Also check process-local bounded cache (for non-prod tests or same-process speed)
         with _REVOKED_LOCK:
             _prune_revocations(now)
             if jti and jti in _REVOKED_JTIS:
@@ -202,6 +215,8 @@ def verify_token(token: str) -> Optional[Dict[str, Any]]:
             if invalid_before is not None and iat <= invalid_before:
                 return None
         return data
+    except RevocationStoreError:
+        raise
     except Exception:
         return None
 
@@ -216,8 +231,15 @@ def revoke_token(token: str) -> bool:
     exp = int(data.get("exp", int(time.time()) + TOKEN_TTL_SECONDS))
     if not jti:
         return False
-    if _REVOCATION_STORE is not None:
-        _REVOCATION_STORE.revoke_jti(jti, sub, exp)
+    is_prod = bool(os.getenv("VERCEL", "").strip()) or os.getenv("ENV", "").strip().lower() == "production"
+    if _REVOCATION_STORE is None:
+        if is_prod:
+            raise RevocationStoreError("Persistent session revocation store is not configured in production.")
+    else:
+        try:
+            _REVOCATION_STORE.revoke_jti(jti, sub, exp)
+        except Exception as exc:
+            raise RevocationStoreError(f"Could not persist token revocation: {exc}") from exc
     with _REVOKED_LOCK:
         _REVOKED_JTIS[jti] = exp
     return True
@@ -226,8 +248,15 @@ def revoke_token(token: str) -> bool:
 def invalidate_user_sessions(user_id: str) -> None:
     """Invalidate all tokens issued at or before now for a user across all instances."""
     now = int(time.time())
-    if _REVOCATION_STORE is not None:
-        _REVOCATION_STORE.set_user_invalid_before(user_id, now)
+    is_prod = bool(os.getenv("VERCEL", "").strip()) or os.getenv("ENV", "").strip().lower() == "production"
+    if _REVOCATION_STORE is None:
+        if is_prod:
+            raise RevocationStoreError("Persistent session revocation store is not configured in production.")
+    else:
+        try:
+            _REVOCATION_STORE.set_user_invalid_before(user_id, now)
+        except Exception as exc:
+            raise RevocationStoreError(f"Could not persist session invalidation: {exc}") from exc
     with _REVOKED_LOCK:
         _USER_INVALID_BEFORE[user_id] = now
 

@@ -22,6 +22,7 @@ from .config import (
     ALLOW_INSECURE_REMOTE_SANDBOX_HTTP,
     IS_PRODUCTION,
     REMOTE_SANDBOX_API_KEY,
+    REMOTE_SANDBOX_HEALTH_URL,
     REMOTE_SANDBOX_URL,
     REQUIRE_ISOLATED_SANDBOX,
     SANDBOX_DOCKER_IMAGE,
@@ -37,6 +38,9 @@ _SANDBOX_SEMAPHORE = threading.BoundedSemaphore(max(1, SANDBOX_MAX_CONCURRENCY))
 
 _DOCKER_PROBE_CACHE: Dict[str, Any] = {"ts": 0.0, "available": False, "reason": "unprobed"}
 _DOCKER_PROBE_TTL_SECONDS = 10.0
+
+_REMOTE_PROBE_CACHE: Dict[str, Any] = {"ts": 0.0, "reachable": False, "verified": False, "reason": "unprobed"}
+_REMOTE_PROBE_TTL_SECONDS = 10.0
 
 BLOCKED_IMPORTS = {
     "os",
@@ -78,7 +82,7 @@ MAX_STDIN_CHARS = 4000
 
 
 def _validate_remote_url(url: str) -> str | None:
-    """Validate REMOTE_SANDBOX_URL format and transport security. Returns error message or None."""
+    """Validate REMOTE_SANDBOX_URL format, transport security, and auth key in production."""
     if not url:
         return "SANDBOX_MODE=remote is set but REMOTE_SANDBOX_URL is empty."
     try:
@@ -89,7 +93,76 @@ def _validate_remote_url(url: str) -> str | None:
         return "REMOTE_SANDBOX_URL must be a valid http:// or https:// URL with a host."
     if IS_PRODUCTION and not ALLOW_INSECURE_REMOTE_SANDBOX_HTTP and parsed.scheme != "https":
         return "REMOTE_SANDBOX_URL must use https:// in production."
+    if IS_PRODUCTION and (not REMOTE_SANDBOX_API_KEY or len(REMOTE_SANDBOX_API_KEY) < 16):
+        return "REMOTE_SANDBOX_API_KEY (min 16 chars) is required for remote sandbox in production."
     return None
+
+
+def _derive_remote_health_url() -> str:
+    if REMOTE_SANDBOX_HEALTH_URL:
+        return REMOTE_SANDBOX_HEALTH_URL
+    parsed = urlparse(REMOTE_SANDBOX_URL)
+    return f"{parsed.scheme}://{parsed.netloc}/health"
+
+
+def reset_remote_probe_cache() -> None:
+    """Clear cached remote sandbox handshake probe (used in automated tests)."""
+    _REMOTE_PROBE_CACHE["ts"] = 0.0
+    _REMOTE_PROBE_CACHE["reachable"] = False
+    _REMOTE_PROBE_CACHE["verified"] = False
+    _REMOTE_PROBE_CACHE["reason"] = "unprobed"
+
+
+def check_remote_sandbox_health() -> Dict[str, Any]:
+    """Perform an authenticated handshake and verify reported hard-isolation capabilities."""
+    now = time.time()
+    if now - _REMOTE_PROBE_CACHE["ts"] < _REMOTE_PROBE_TTL_SECONDS:
+        return dict(_REMOTE_PROBE_CACHE)
+
+    url_err = _validate_remote_url(REMOTE_SANDBOX_URL)
+    if url_err:
+        res = {"ts": now, "reachable": False, "verified": False, "reason": url_err}
+        _REMOTE_PROBE_CACHE.update(res)
+        return res
+
+    headers = {"Accept": "application/json"}
+    if REMOTE_SANDBOX_API_KEY:
+        headers["Authorization"] = f"Bearer {REMOTE_SANDBOX_API_KEY}"
+
+    try:
+        resp = requests.get(_derive_remote_health_url(), headers=headers, timeout=2.5)
+        if resp.status_code in (401, 403):
+            res = {"ts": now, "reachable": True, "verified": False, "reason": f"Remote sandbox rejected auth ({resp.status_code})."}
+            _REMOTE_PROBE_CACHE.update(res)
+            return res
+        if resp.status_code != 200:
+            res = {"ts": now, "reachable": False, "verified": False, "reason": f"Remote sandbox health returned HTTP {resp.status_code}."}
+            _REMOTE_PROBE_CACHE.update(res)
+            return res
+        caps = resp.json()
+        if not isinstance(caps, dict):
+            res = {"ts": now, "reachable": True, "verified": False, "reason": "Remote sandbox health payload is not a JSON object."}
+            _REMOTE_PROBE_CACHE.update(res)
+            return res
+        status_ok = caps.get("status") in ("ok", "ready")
+        isolated_ok = caps.get("isolated") is True
+        net_off = caps.get("network_disabled") is True
+        langs = caps.get("languages") or ([caps.get("language")] if caps.get("language") else [])
+        py_ok = "python" in [str(x).lower() for x in langs] if isinstance(langs, list) else False
+        if status_ok and isolated_ok and net_off and py_ok:
+            res = {"ts": now, "reachable": True, "verified": True, "reason": "Authenticated remote sandbox verified (isolated, network disabled, python)."}
+        else:
+            res = {
+                "ts": now,
+                "reachable": True,
+                "verified": False,
+                "reason": "Remote sandbox failed capability verification (requires status=ok, isolated=true, network_disabled=true, python).",
+            }
+    except Exception as exc:
+        res = {"ts": now, "reachable": False, "verified": False, "reason": f"Remote sandbox unreachable: {exc}"}
+
+    _REMOTE_PROBE_CACHE.update(res)
+    return res
 
 
 def _read_stream_bounded(
@@ -163,19 +236,40 @@ def check_docker_available() -> Dict[str, Any]:
 
 
 def get_sandbox_info() -> Dict[str, Any]:
-    """Return honest, verified capability & isolation status for the configured execution backend."""
+    """Return honest, verified capability & isolation status (configured != reachable != verified)."""
     if SANDBOX_MODE == "remote":
         url_err = _validate_remote_url(REMOTE_SANDBOX_URL)
         if url_err:
             return {
                 "mode": "remote-misconfigured",
+                "configured": False,
+                "reachable": False,
                 "is_hard_isolated": False,
                 "isolation_note": url_err,
             }
+        probe = check_remote_sandbox_health()
+        if probe["verified"]:
+            return {
+                "mode": "remote",
+                "configured": True,
+                "reachable": True,
+                "is_hard_isolated": True,
+                "isolation_note": probe["reason"],
+            }
+        if probe["reachable"]:
+            return {
+                "mode": "remote-unverified",
+                "configured": True,
+                "reachable": True,
+                "is_hard_isolated": False,
+                "isolation_note": probe["reason"],
+            }
         return {
-            "mode": "remote",
-            "is_hard_isolated": True,
-            "isolation_note": "Configured to execute inside external isolated sandbox service.",
+            "mode": "remote-unreachable",
+            "configured": True,
+            "reachable": False,
+            "is_hard_isolated": False,
+            "isolation_note": probe["reason"],
         }
 
     if SANDBOX_MODE == "docker":
@@ -183,6 +277,8 @@ def get_sandbox_info() -> Dict[str, Any]:
         if probe["available"]:
             return {
                 "mode": "docker",
+                "configured": True,
+                "reachable": True,
                 "is_hard_isolated": True,
                 "isolation_note": (
                     f"Verified Docker isolation ({SANDBOX_DOCKER_IMAGE}): "
@@ -191,12 +287,16 @@ def get_sandbox_info() -> Dict[str, Any]:
             }
         return {
             "mode": "docker-unavailable",
+            "configured": True,
+            "reachable": False,
             "is_hard_isolated": False,
             "isolation_note": f"SANDBOX_MODE=docker configured, but Docker is unavailable: {probe['reason']}",
         }
 
     return {
         "mode": "local-restricted",
+        "configured": True,
+        "reachable": True,
         "is_hard_isolated": False,
         "isolation_note": (
             "Running in AST-guarded restricted subprocess (timeout-bounded, dangerous imports blocked). "

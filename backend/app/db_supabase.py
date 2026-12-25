@@ -35,6 +35,12 @@ REQUIRED_TABLES = (
     "feedback",
 )
 
+SECURITY_TABLES = (
+    ("revoked_tokens", "jti"),
+    ("user_session_versions", "user_id"),
+    ("rate_limit_counters", "bucket_key"),
+)
+
 
 class SupabaseDatabase:
     """Supabase PostgREST repository implementing the exact same contract as LocalDatabase."""
@@ -76,21 +82,44 @@ class SupabaseDatabase:
             self.seed_status = {"ok": False, "count": 0, "error": str(exc)[:200]}
 
     def health_check(self) -> bool:
-        """Verify live PostgREST connectivity and existence of all 9 required tables."""
+        """Verify live PostgREST connectivity, all 9 app tables, 3 security tables, and required RPCs."""
         missing: List[str] = []
+        missing_rpcs: List[str] = []
         for tbl in REQUIRED_TABLES:
             try:
                 self._req("GET", tbl, params={"select": "id", "limit": 1})
             except Exception:
                 missing.append(tbl)
-        ok = len(missing) == 0
+        for tbl, pk_col in SECURITY_TABLES:
+            try:
+                self._req("GET", tbl, params={"select": pk_col, "limit": 1})
+            except Exception:
+                missing.append(tbl)
+        # Validate internal RPC dependencies via read-only check_security_deps RPC
+        try:
+            deps = self._req("POST", "rpc/check_security_deps", json_body={})
+            if isinstance(deps, dict):
+                for rpc_name in ("increment_rate_limit", "delete_user_and_invalidate"):
+                    if not deps.get(rpc_name):
+                        missing_rpcs.append(rpc_name)
+        except Exception:
+            missing_rpcs.append("check_security_deps")
+
+        total_checked = len(REQUIRED_TABLES) + len(SECURITY_TABLES)
+        ok = len(missing) == 0 and len(missing_rpcs) == 0
         self.last_health = {
             "ok": ok,
-            "checked_tables": len(REQUIRED_TABLES),
+            "checked_tables": total_checked,
             "missing_tables": missing,
+            "missing_rpcs": missing_rpcs,
         }
         if not ok:
-            raise RuntimeError(f"Supabase schema check failed; missing/unreachable tables: {', '.join(missing)}")
+            parts = []
+            if missing:
+                parts.append(f"tables: {', '.join(missing)}")
+            if missing_rpcs:
+                parts.append(f"rpcs: {', '.join(missing_rpcs)}")
+            raise RuntimeError(f"Supabase schema check failed; missing/unreachable {'; '.join(parts)}")
         return True
 
     def _req(self, method: str, table: str, params: Dict[str, Any] | None = None, json_body: Any = None, prefer: str | None = None) -> Any:
@@ -267,7 +296,16 @@ class SupabaseDatabase:
     def delete_user(self, user_id: str) -> None:
         if user_id == "demo-student" or user_id == DEMO_USER_UUID:
             raise ValueError("The built-in demo account cannot be deleted.")
-        self._req("DELETE", "users", params={"id": f"eq.{_to_uuid(user_id)}"}, prefer="return=minimal")
+        uid = _to_uuid(user_id)
+        try:
+            self._req("POST", "rpc/delete_user_and_invalidate", json_body={"p_user_id": uid})
+            return
+        except Exception as exc:
+            logger.warning("Atomic delete_user_and_invalidate RPC unavailable (%s); using ordered fallback.", exc)
+        # Fallback: invalidate session version first, then delete user (cascades rows)
+        now = int(datetime.now(timezone.utc).timestamp())
+        self.set_user_invalid_before(uid, now)
+        self._req("DELETE", "users", params={"id": f"eq.{uid}"}, prefer="return=minimal")
 
     def list_problems(self, topic: str | None = None, difficulty: str | None = None) -> List[Dict[str, Any]]:
         params: Dict[str, Any] = {"order": "title.asc"}

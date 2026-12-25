@@ -18,8 +18,8 @@ jobs:
         run: pip install -r backend/requirements.txt httpx ruff pip-audit
       - name: Lint backend Python code (ruff)
         run: ruff check backend/app backend/tests --select E,F,B,S --ignore S101,S105,S106,S603,S607,E501
-      - name: Run backend dependency vulnerability audit (pip-audit)
-        run: pip-audit -r backend/requirements.txt --strict || true
+      - name: Audit backend dependencies for vulnerabilities (pip-audit)
+        run: pip-audit -r backend/requirements.txt --strict
       - name: Run backend integration, security & sandbox tests
         run: python -m unittest discover -s backend/tests -v
       - name: Run repeatable AI quality & RAG evaluation
@@ -43,7 +43,7 @@ jobs:
         run: npm audit --audit-level=high
       - name: Frontend security & code lint
         run: npm run lint
-      - name: Frontend unit tests
+      - name: Frontend unit & component tests
         run: npm test
       - name: Verify production build
         run: npm run build
@@ -59,6 +59,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - name: Install backend deps
         run: pip install -r backend/requirements.txt
       - name: Install frontend deps
@@ -68,6 +70,10 @@ jobs:
       - name: Run Playwright E2E tests against local stack
         run: |
           (cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8000) &
+          BACK_PID=$!
           (cd frontend && npm run dev -- --host 127.0.0.1 --port 5173) &
-          sleep 5
+          FRONT_PID=$!
+          trap "kill $BACK_PID $FRONT_PID 2>/dev/null || true" EXIT
+          curl --fail --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:8000/api/health/live
+          curl --fail --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:5173/
           npx --prefix e2e playwright test --config e2e/playwright.config.mjs

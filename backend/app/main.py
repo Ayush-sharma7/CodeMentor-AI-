@@ -19,6 +19,7 @@ from .ai_engine import AIMentorEngine
 from .ai_guards import user_quota
 from .analyzer import analyze_code
 from .auth import (
+    RevocationStoreError,
     configure_revocation_store,
     create_quiz_token,
     create_token,
@@ -227,14 +228,16 @@ def _extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
 
 
 def _get_auth_user_id_or_none(authorization: Optional[str]) -> Optional[str]:
-    """Return authenticated user_id, None if anonymous, or raise 401 if token is invalid/expired/revoked.
-
-    NEVER silently converts missing or invalid credentials into demo-student.
-    """
+    """Return authenticated user_id, None if anonymous, 401 if bad token, 503 if store unavailable."""
     token = _extract_bearer_token(authorization)
     if token is None:
         return None
-    payload = verify_token(token)
+    try:
+        payload = verify_token(token)
+    except RevocationStoreError as exc:
+        metrics.record_db_error()
+        _logging.getLogger("codementor.auth").error("Session store unavailable: %s", exc)
+        raise HTTPException(status_code=503, detail="Session service temporarily unavailable.") from exc
     if not payload or not payload.get("sub"):
         raise HTTPException(status_code=401, detail="Invalid or expired session. Please sign in again.")
     return str(payload["sub"])
@@ -357,7 +360,12 @@ def signin(req: SignInRequest) -> Dict[str, Any]:
     if norm_email == "student@codementor.ai" and not ALLOW_DEMO_LOGIN:
         metrics.record_audit("signin", req.email, "blocked", "demo login disabled")
         raise HTTPException(status_code=403, detail="Demo account login is disabled in this environment.")
-    user = db.authenticate_user(req.email, req.password)
+    try:
+        user = db.authenticate_user(req.email, req.password)
+    except Exception as exc:
+        metrics.record_db_error()
+        _logging.getLogger("codementor.auth").error("Authentication backend error: %s", exc)
+        raise HTTPException(status_code=503, detail="Authentication service temporarily unavailable.") from exc
     if not user:
         metrics.record_audit("signin", req.email, "failed", "invalid credentials")
         raise HTTPException(status_code=401, detail="Invalid email or password.")
@@ -400,7 +408,11 @@ def update_profile(
 def signout(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     if authorization and authorization.lower().startswith("bearer "):
         token = authorization.split(" ", 1)[1].strip()
-        revoke_token(token)
+        try:
+            revoke_token(token)
+        except RevocationStoreError as exc:
+            metrics.record_db_error()
+            raise HTTPException(status_code=503, detail="Session revocation store temporarily unavailable.") from exc
     return {"status": "signed_out"}
 
 
@@ -421,7 +433,11 @@ def change_password(
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    invalidate_user_sessions(user_id)
+    try:
+        invalidate_user_sessions(user_id)
+    except RevocationStoreError as exc:
+        metrics.record_db_error()
+        raise HTTPException(status_code=503, detail="Password changed, but session invalidation store is temporarily unavailable.") from exc
     metrics.record_audit("change_password", user_id, "ok")
     return {"status": "password_updated"}
 
@@ -433,7 +449,11 @@ def delete_account(authorization: Optional[str] = Header(default=None)) -> Dict[
         db.delete_user(user_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    invalidate_user_sessions(user_id)
+    try:
+        invalidate_user_sessions(user_id)
+    except RevocationStoreError as exc:
+        metrics.record_db_error()
+        raise HTTPException(status_code=503, detail="Account deletion succeeded, but session invalidation store is temporarily unavailable.") from exc
     metrics.record_audit("delete_account", user_id, "ok")
     return {"status": "deleted"}
 
@@ -515,14 +535,17 @@ def health_diagnostics(
         "db_healthy": db_healthy,
         "db_seed_ok": bool(seed_status.get("ok", True)),
         "db_seed_error": seed_status.get("error"),
-        "db_table_count": 9,
+        "db_table_count": 12,
         "missing_tables": last_health.get("missing_tables", []),
+        "missing_rpcs": last_health.get("missing_rpcs", []),
         "supabase_configured": SUPABASE_CONFIGURED,
         "auth_secret_configured": AUTH_SECRET_CONFIGURED,
         "admin_configured": bool(ADMIN_API_KEY or ADMIN_EMAILS),
         "require_isolated_sandbox": REQUIRE_ISOLATED_SANDBOX,
         "require_persistent_db": REQUIRE_PERSISTENT_DB,
         "sandbox_mode": sb["mode"],
+        "sandbox_configured": sb.get("configured", False),
+        "sandbox_reachable": sb.get("reachable", False),
         "sandbox_isolated": sb["is_hard_isolated"],
     }
 

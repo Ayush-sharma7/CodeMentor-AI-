@@ -45,6 +45,7 @@ SANDBOX_MAX_CONCURRENCY = int(os.getenv("SANDBOX_MAX_CONCURRENCY", "4"))
 SANDBOX_QUEUE_TIMEOUT_SECONDS = float(os.getenv("SANDBOX_QUEUE_TIMEOUT_SECONDS", "2.0"))
 REQUIRE_ISOLATED_SANDBOX = os.getenv("REQUIRE_ISOLATED_SANDBOX", "false").strip().lower() == "true"
 REMOTE_SANDBOX_URL = os.getenv("REMOTE_SANDBOX_URL", "").strip()
+REMOTE_SANDBOX_HEALTH_URL = os.getenv("REMOTE_SANDBOX_HEALTH_URL", "").strip()
 REMOTE_SANDBOX_API_KEY = os.getenv("REMOTE_SANDBOX_API_KEY", "").strip()
 
 # Quotas & Cost Controls
@@ -121,8 +122,13 @@ def validate_production_config() -> None:
         errors.append("REQUIRE_ISOLATED_SANDBOX must be 'true' in production.")
     if SANDBOX_MODE not in ("docker", "remote"):
         errors.append("SANDBOX_MODE must be 'docker' or 'remote' in production.")
-    if SANDBOX_MODE == "remote" and not REMOTE_SANDBOX_URL:
-        errors.append("REMOTE_SANDBOX_URL must be set when SANDBOX_MODE='remote'.")
+    if SANDBOX_MODE == "remote":
+        if not REMOTE_SANDBOX_URL:
+            errors.append("REMOTE_SANDBOX_URL must be set when SANDBOX_MODE='remote'.")
+        if not REMOTE_SANDBOX_API_KEY or len(REMOTE_SANDBOX_API_KEY) < 16:
+            errors.append("REMOTE_SANDBOX_API_KEY (min 16 chars) must be set when SANDBOX_MODE='remote' in production.")
+    if FRONTEND_ORIGIN_REGEX and (".*\\.vercel\\.app" in FRONTEND_ORIGIN_REGEX or FRONTEND_ORIGIN_REGEX.strip() == ".*"):
+        errors.append("FRONTEND_ORIGIN_REGEX must not allow broad wildcard origins in production; use FRONTEND_ORIGINS.")
     if not AUTH_SECRET:
         errors.append("AUTH_SECRET must be set in production.")
     elif len(AUTH_SECRET) < MIN_AUTH_SECRET_LENGTH or AUTH_SECRET.startswith("replace-with-"):

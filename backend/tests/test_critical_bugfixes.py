@@ -34,6 +34,7 @@ class CriticalBugfixesTest(unittest.TestCase):
     def setUp(self) -> None:
         reset_rate_limits()
         sb_mod.reset_docker_probe_cache()
+        sb_mod.reset_remote_probe_cache()
 
     # ── 1. Docker unavailable & startup failure (no silent local fallback) ──
     def test_docker_unavailable_never_falls_back_to_local(self) -> None:
@@ -212,7 +213,7 @@ class CriticalBugfixesTest(unittest.TestCase):
             self.assertEqual(diag.status_code, 200)
             dd = diag.json()
             self.assertTrue(dd["db_healthy"])
-            self.assertEqual(dd["db_table_count"], 9)
+            self.assertEqual(dd["db_table_count"], 12)
             self.assertIn("auth_secret_configured", dd)
 
     # ── 8. REQUIRE_PERSISTENT_DB fails closed on startup ────────────────────

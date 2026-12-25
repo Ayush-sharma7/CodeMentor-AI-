@@ -187,17 +187,24 @@ class SecurityP1P2Test(unittest.TestCase):
     # ── 6. Remote sandbox URL validation & streaming response cap ───────────
     def test_remote_sandbox_url_validation_and_oversized_response(self) -> None:
         with patch.object(sb_mod, "IS_PRODUCTION", True), \
-             patch.object(sb_mod, "ALLOW_INSECURE_REMOTE_SANDBOX_HTTP", False):
+             patch.object(sb_mod, "ALLOW_INSECURE_REMOTE_SANDBOX_HTTP", False), \
+             patch.object(sb_mod, "REMOTE_SANDBOX_API_KEY", "a" * 24):
             self.assertIsNotNone(sb_mod._validate_remote_url("http://insecure.example.com/run"))
             self.assertIsNone(sb_mod._validate_remote_url("https://secure.example.com/run"))
             self.assertIsNotNone(sb_mod._validate_remote_url("ftp://bad.example.com/run"))
 
+        health_resp = MagicMock()
+        health_resp.status_code = 200
+        health_resp.json.return_value = {"status": "ok", "isolated": True, "network_disabled": True, "languages": ["python"]}
         fake_resp = MagicMock()
         fake_resp.raise_for_status.return_value = None
         fake_resp.iter_content.return_value = [b"A" * 4096] * 30  # > 64 KB cap
         with patch.object(sb_mod, "SANDBOX_MODE", "remote"), \
              patch.object(sb_mod, "REMOTE_SANDBOX_URL", "https://sandbox.example.com/run"), \
+             patch.object(sb_mod, "REMOTE_SANDBOX_API_KEY", "a" * 24), \
+             patch("app.sandbox.requests.get", return_value=health_resp), \
              patch("app.sandbox.requests.post", return_value=fake_resp):
+            sb_mod.reset_remote_probe_cache()
             res = sb_mod.execute_python("print(1)")
             self.assertEqual(res["status"], "Error")
             self.assertEqual(res.get("http_status"), 503)
@@ -271,12 +278,16 @@ class SecurityP1P2Test(unittest.TestCase):
         writes = []
 
         def fake_req(method, url, params=None, json=None, headers=None, timeout=None):
-            if method == "POST":
+            if method == "POST" and not url.endswith("/rpc/check_security_deps"):
                 writes.append(url)
             resp = MagicMock()
             resp.status_code = 200
-            resp.text = "[]"
-            resp.json.return_value = []
+            if url.endswith("/rpc/check_security_deps"):
+                resp.text = '{"increment_rate_limit":true,"delete_user_and_invalidate":true}'
+                resp.json.return_value = {"increment_rate_limit": True, "delete_user_and_invalidate": True}
+            else:
+                resp.text = "[]"
+                resp.json.return_value = []
             return resp
 
         with patch.object(db_supa.requests, "request", side_effect=fake_req):
@@ -324,6 +335,134 @@ class SecurityP1P2Test(unittest.TestCase):
                 self.assertFalse(done_evts[0]["history_saved"])
         finally:
             self.client.delete("/api/auth/account", headers=hdr)
+
+    # ── 11. Security schema check, revocation outage 503, remote handshake ──
+    def test_supabase_security_deps_and_atomic_delete(self) -> None:
+        from app import db_supabase as db_supa
+
+        # Missing security table rate_limit_counters must fail health_check
+        def fake_missing_sec(method, url, params=None, json=None, headers=None, timeout=None):
+            table = url.split("/rest/v1/")[-1]
+            resp = MagicMock()
+            if table == "rate_limit_counters":
+                resp.status_code = 404
+                resp.text = '{"message":"not found"}'
+            elif table == "rpc/check_security_deps":
+                resp.status_code = 200
+                resp.text = '{"increment_rate_limit":true,"delete_user_and_invalidate":true}'
+                resp.json.return_value = {"increment_rate_limit": True, "delete_user_and_invalidate": True}
+            else:
+                resp.status_code = 200
+                resp.text = "[]"
+                resp.json.return_value = []
+            return resp
+
+        with patch.object(db_supa.requests, "request", side_effect=fake_missing_sec):
+            with self.assertRaises(RuntimeError) as ctx:
+                db_supa.SupabaseDatabase(url="https://example.supabase.co", service_key="svc-test", seed_on_init=False)
+            self.assertIn("rate_limit_counters", str(ctx.exception))
+
+        # Full schema (12 tables + RPCs) succeeds and uses atomic delete_user_and_invalidate
+        rpc_calls = []
+
+        def fake_full(method, url, params=None, json=None, headers=None, timeout=None):
+            table = url.split("/rest/v1/")[-1]
+            if table.startswith("rpc/"):
+                rpc_calls.append(table)
+            resp = MagicMock()
+            resp.status_code = 200
+            if table == "rpc/check_security_deps":
+                resp.text = '{"increment_rate_limit":true,"delete_user_and_invalidate":true}'
+                resp.json.return_value = {"increment_rate_limit": True, "delete_user_and_invalidate": True}
+            elif table == "problems":
+                resp.text = '[{"id":"two-sum"}]'
+                resp.json.return_value = [{"id": "two-sum"}]
+            else:
+                resp.text = "true"
+                resp.json.return_value = True
+            return resp
+
+        with patch.object(db_supa.requests, "request", side_effect=fake_full):
+            sdb = db_supa.SupabaseDatabase(url="https://example.supabase.co", service_key="svc-test", seed_on_init=False)
+            self.assertEqual(sdb.last_health["checked_tables"], 12)
+            self.assertTrue(sdb.seed_status["ok"])
+            sdb.delete_user("user-uuid-1")
+            self.assertIn("rpc/delete_user_and_invalidate", rpc_calls)
+
+    def test_revocation_store_outage_returns_503_not_401(self) -> None:
+        tok = auth_mod.create_token("u-outage", "o@test.dev")
+        hdr = {"Authorization": f"Bearer {tok}"}
+        broken = MagicMock()
+        broken.is_jti_revoked.side_effect = RuntimeError("postgres offline")
+        orig = auth_mod._REVOCATION_STORE
+        auth_mod.configure_revocation_store(broken)
+        try:
+            r = self.client.get("/api/auth/me", headers=hdr)
+            self.assertEqual(r.status_code, 503)
+        finally:
+            auth_mod.configure_revocation_store(orig)
+
+    def test_remote_sandbox_authenticated_handshake_states(self) -> None:
+        sb_mod.reset_remote_probe_cache()
+        # 1. Production requires REMOTE_SANDBOX_API_KEY
+        with patch.object(sb_mod, "IS_PRODUCTION", True), \
+             patch.object(sb_mod, "REMOTE_SANDBOX_URL", "https://sandbox.example.com/run"), \
+             patch.object(sb_mod, "REMOTE_SANDBOX_API_KEY", ""):
+            self.assertIsNotNone(sb_mod._validate_remote_url("https://sandbox.example.com/run"))
+
+        # 2. Reachable but unverified (missing isolated/network_disabled flags)
+        unverified_resp = MagicMock()
+        unverified_resp.status_code = 200
+        unverified_resp.json.return_value = {"status": "ok", "isolated": False, "network_disabled": False, "languages": ["python"]}
+        with patch.object(sb_mod, "SANDBOX_MODE", "remote"), \
+             patch.object(sb_mod, "REMOTE_SANDBOX_URL", "https://sandbox.example.com/run"), \
+             patch.object(sb_mod, "REMOTE_SANDBOX_API_KEY", "a" * 24), \
+             patch("app.sandbox.requests.get", return_value=unverified_resp):
+            sb_mod.reset_remote_probe_cache()
+            info = sb_mod.get_sandbox_info()
+            self.assertEqual(info["mode"], "remote-unverified")
+            self.assertTrue(info["configured"])
+            self.assertTrue(info["reachable"])
+            self.assertFalse(info["is_hard_isolated"])
+
+        # 3. Reachable + auth rejected (401)
+        auth_fail_resp = MagicMock()
+        auth_fail_resp.status_code = 401
+        with patch.object(sb_mod, "SANDBOX_MODE", "remote"), \
+             patch.object(sb_mod, "REMOTE_SANDBOX_URL", "https://sandbox.example.com/run"), \
+             patch.object(sb_mod, "REMOTE_SANDBOX_API_KEY", "a" * 24), \
+             patch("app.sandbox.requests.get", return_value=auth_fail_resp):
+            sb_mod.reset_remote_probe_cache()
+            info = sb_mod.get_sandbox_info()
+            self.assertEqual(info["mode"], "remote-unverified")
+            self.assertFalse(info["is_hard_isolated"])
+
+        # 4. Unreachable (timeout)
+        with patch.object(sb_mod, "SANDBOX_MODE", "remote"), \
+             patch.object(sb_mod, "REMOTE_SANDBOX_URL", "https://sandbox.example.com/run"), \
+             patch.object(sb_mod, "REMOTE_SANDBOX_API_KEY", "a" * 24), \
+             patch("app.sandbox.requests.get", side_effect=TimeoutError("timed out")):
+            sb_mod.reset_remote_probe_cache()
+            info = sb_mod.get_sandbox_info()
+            self.assertEqual(info["mode"], "remote-unreachable")
+            self.assertTrue(info["configured"])
+            self.assertFalse(info["reachable"])
+            self.assertFalse(info["is_hard_isolated"])
+
+        # 5. Authenticated handshake + valid isolation capabilities -> verified!
+        ok_resp = MagicMock()
+        ok_resp.status_code = 200
+        ok_resp.json.return_value = {"status": "ok", "isolated": True, "network_disabled": True, "languages": ["python"]}
+        with patch.object(sb_mod, "SANDBOX_MODE", "remote"), \
+             patch.object(sb_mod, "REMOTE_SANDBOX_URL", "https://sandbox.example.com/run"), \
+             patch.object(sb_mod, "REMOTE_SANDBOX_API_KEY", "a" * 24), \
+             patch("app.sandbox.requests.get", return_value=ok_resp) as mock_get:
+            sb_mod.reset_remote_probe_cache()
+            info = sb_mod.get_sandbox_info()
+            self.assertEqual(info["mode"], "remote")
+            self.assertTrue(info["is_hard_isolated"])
+            sent_headers = mock_get.call_args.kwargs.get("headers", {})
+            self.assertIn("Authorization", sent_headers)
 
 
 if __name__ == "__main__":
