@@ -518,3 +518,37 @@ class SupabaseDatabase:
             "recent_submissions": submissions,
             "quiz_results": quizzes[:10],
         }
+
+    # ── Persistent Shared Session Revocation Store ───────────────────────────
+    def revoke_jti(self, jti: str, user_id: str, expires_at: int) -> None:
+        now = int(datetime.now(timezone.utc).timestamp())
+        try:
+            self._req("DELETE", "revoked_tokens", params={"expires_at": f"lt.{now}"}, prefer="return=minimal")
+        except Exception:
+            pass
+        self._req(
+            "POST",
+            "revoked_tokens",
+            json_body={"jti": jti, "user_id": _to_uuid(user_id) if user_id else None, "expires_at": int(expires_at)},
+            prefer="resolution=merge-duplicates,return=minimal",
+        )
+
+    def is_jti_revoked(self, jti: str) -> bool:
+        rows = self._req("GET", "revoked_tokens", params={"jti": f"eq.{jti}", "select": "jti", "limit": 1}) or []
+        return bool(rows)
+
+    def set_user_invalid_before(self, user_id: str, ts: int) -> None:
+        self._req(
+            "POST",
+            "user_session_versions",
+            json_body={"user_id": _to_uuid(user_id), "invalid_before": int(ts)},
+            prefer="resolution=merge-duplicates,return=minimal",
+        )
+
+    def get_user_invalid_before(self, user_id: str) -> int | None:
+        rows = self._req(
+            "GET",
+            "user_session_versions",
+            params={"user_id": f"eq.{_to_uuid(user_id)}", "select": "invalid_before", "limit": 1},
+        ) or []
+        return int(rows[0]["invalid_before"]) if rows else None

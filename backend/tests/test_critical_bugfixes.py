@@ -58,7 +58,7 @@ class CriticalBugfixesTest(unittest.TestCase):
     def test_docker_binary_missing_at_exec_never_falls_back(self) -> None:
         with patch.object(sb_mod, "SANDBOX_MODE", "docker"), \
              patch.object(sb_mod, "check_docker_available", return_value={"available": True, "reason": "ok"}), \
-             patch("app.sandbox.subprocess.run", side_effect=FileNotFoundError("docker not found")):
+             patch("app.sandbox.subprocess.Popen", side_effect=FileNotFoundError("docker not found")):
             res = sb_mod.execute_python("print('NOPE')")
             self.assertEqual(res["status"], "Error")
             self.assertEqual(res["sandbox_mode"], "docker-unavailable")
@@ -66,11 +66,18 @@ class CriticalBugfixesTest(unittest.TestCase):
             self.assertEqual(res.get("http_status"), 503)
 
     def test_docker_startup_failure_codes_return_503(self) -> None:
+        import io
         for code in (125, 126, 127):
-            fake_proc = subprocess.CompletedProcess(args=["docker", "run"], returncode=code, stdout="", stderr=f"daemon error {code}")
+            fake_proc = MagicMock()
+            fake_proc.stdin = io.BytesIO()
+            fake_proc.stdout = io.BytesIO(b"")
+            fake_proc.stderr = io.BytesIO(f"daemon error {code}".encode("utf-8"))
+            fake_proc.returncode = code
+            fake_proc.poll.return_value = code
+            fake_proc.wait.return_value = code
             with patch.object(sb_mod, "SANDBOX_MODE", "docker"), \
                  patch.object(sb_mod, "check_docker_available", return_value={"available": True, "reason": "ok"}), \
-                 patch("app.sandbox.subprocess.run", return_value=fake_proc):
+                 patch("app.sandbox.subprocess.Popen", return_value=fake_proc):
                 res = sb_mod.execute_python("print('hi')")
                 self.assertEqual(res["status"], "Error")
                 self.assertEqual(res["sandbox_mode"], "docker-startup-failed")

@@ -81,7 +81,9 @@ class SafeResponseCache:
 
 
 class UserAIQuota:
-    """Per-user daily request and token budget guard."""
+    """Bounded per-user daily request and token budget guard."""
+
+    MAX_TRACKED_USERS = 10000
 
     def __init__(
         self,
@@ -91,10 +93,19 @@ class UserAIQuota:
         self.max_requests = max_requests
         self.max_tokens = max_tokens
         self._lock = threading.Lock()
-        self._usage: Dict[str, Tuple[str, int, int]] = {}  # user_id -> (day, reqs, tokens)
+        self._usage: OrderedDict[str, Tuple[str, int, int]] = OrderedDict()  # user_id -> (day, reqs, tokens)
 
     def _today(self) -> str:
         return time.strftime("%Y-%m-%d", time.gmtime())
+
+    def _prune_unlocked(self, today: str) -> None:
+        if len(self._usage) < self.MAX_TRACKED_USERS:
+            return
+        stale = [uid for uid, (day, _, _) in self._usage.items() if day != today]
+        for uid in stale:
+            self._usage.pop(uid, None)
+        while len(self._usage) >= self.MAX_TRACKED_USERS:
+            self._usage.popitem(last=False)
 
     def check(self, user_id: str) -> Tuple[bool, str]:
         today = self._today()
@@ -111,10 +122,12 @@ class UserAIQuota:
     def record(self, user_id: str, tokens: int) -> None:
         today = self._today()
         with self._lock:
+            self._prune_unlocked(today)
             day, reqs, tok = self._usage.get(user_id, (today, 0, 0))
             if day != today:
                 reqs, tok = 0, 0
             self._usage[user_id] = (today, reqs + 1, tok + max(0, int(tokens)))
+            self._usage.move_to_end(user_id)
 
     def reset(self) -> None:
         with self._lock:

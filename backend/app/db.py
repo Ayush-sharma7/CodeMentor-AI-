@@ -169,6 +169,17 @@ class LocalDatabase:
                     message TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS revoked_tokens (
+                    jti TEXT PRIMARY KEY,
+                    user_id TEXT,
+                    expires_at INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS user_session_versions (
+                    user_id TEXT PRIMARY KEY,
+                    invalid_before INTEGER NOT NULL
+                );
                 """
             )
             # Safe migration for existing SQLite databases created before auth fields
@@ -942,3 +953,38 @@ class LocalDatabase:
             "recent_submissions": submissions,
             "quiz_results": quizzes[:10],
         }
+
+    # ── Persistent Shared Session Revocation Store ───────────────────────────
+    def revoke_jti(self, jti: str, user_id: str, expires_at: int) -> None:
+        now = int(datetime.now(timezone.utc).timestamp())
+        with self._connect() as conn:
+            conn.execute("DELETE FROM revoked_tokens WHERE expires_at < ?", (now,))
+            conn.execute(
+                "INSERT OR REPLACE INTO revoked_tokens (jti, user_id, expires_at) VALUES (?, ?, ?)",
+                (jti, user_id, int(expires_at)),
+            )
+
+    def is_jti_revoked(self, jti: str) -> bool:
+        with self._connect() as conn:
+            row = conn.execute("SELECT 1 FROM revoked_tokens WHERE jti = ? LIMIT 1", (jti,)).fetchone()
+            return row is not None
+
+    def set_user_invalid_before(self, user_id: str, ts: int) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO user_session_versions (user_id, invalid_before) VALUES (?, ?)",
+                (user_id, int(ts)),
+            )
+
+    def get_user_invalid_before(self, user_id: str) -> int | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT invalid_before FROM user_session_versions WHERE user_id = ? LIMIT 1",
+                (user_id,),
+            ).fetchone()
+            return int(row["invalid_before"]) if row else None
+
+    def clear_revocations(self) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM revoked_tokens")
+            conn.execute("DELETE FROM user_session_versions")

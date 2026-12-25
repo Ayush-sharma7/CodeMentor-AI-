@@ -53,6 +53,19 @@ MAX_PROMPT_CHARS = int(os.getenv("MAX_PROMPT_CHARS", "4000"))
 MAX_REQUEST_BYTES = int(os.getenv("MAX_REQUEST_BYTES", "1048576"))
 MAX_KNOWLEDGE_BYTES = int(os.getenv("MAX_KNOWLEDGE_BYTES", "100000"))
 
+# Trusted reverse-proxy handling for client IP extraction (never trust arbitrary X-Forwarded-For)
+TRUSTED_PROXY_IPS = [
+    item.strip()
+    for item in os.getenv("TRUSTED_PROXY_IPS", "").split(",")
+    if item.strip()
+]
+TRUST_PROXY_HEADERS = (
+    os.getenv("TRUST_PROXY_HEADERS", "true" if IS_VERCEL else "false").strip().lower() == "true"
+)
+ALLOW_INSECURE_REMOTE_SANDBOX_HTTP = (
+    os.getenv("ALLOW_INSECURE_REMOTE_SANDBOX_HTTP", "false").strip().lower() == "true"
+)
+
 _default_kb = (
     PROJECT_ROOT / "knowledge_base"
     if (PROJECT_ROOT / "knowledge_base").exists()

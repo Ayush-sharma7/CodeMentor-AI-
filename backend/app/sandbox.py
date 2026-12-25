@@ -13,10 +13,13 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List
+from urllib.parse import urlparse
 
 import requests
 
 from .config import (
+    ALLOW_INSECURE_REMOTE_SANDBOX_HTTP,
+    IS_PRODUCTION,
     REMOTE_SANDBOX_API_KEY,
     REMOTE_SANDBOX_URL,
     REQUIRE_ISOLATED_SANDBOX,
@@ -65,7 +68,58 @@ BLOCKED_CALLS = {
     "delattr",
 }
 MAX_OUTPUT_CHARS = 8000
+MAX_OUTPUT_BYTES = MAX_OUTPUT_CHARS * 4  # 32 KB max stored per stream (UTF-8 safe)
+MAX_KILL_OUTPUT_BYTES = MAX_OUTPUT_BYTES * 2  # Kill runaway output producer at 64 KB
+MAX_REMOTE_RESPONSE_BYTES = MAX_OUTPUT_BYTES * 2  # 64 KB max remote JSON response body
 MAX_STDIN_CHARS = 4000
+
+
+def _validate_remote_url(url: str) -> str | None:
+    """Validate REMOTE_SANDBOX_URL format and transport security. Returns error message or None."""
+    if not url:
+        return "SANDBOX_MODE=remote is set but REMOTE_SANDBOX_URL is empty."
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return "REMOTE_SANDBOX_URL is malformed."
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return "REMOTE_SANDBOX_URL must be a valid http:// or https:// URL with a host."
+    if IS_PRODUCTION and not ALLOW_INSECURE_REMOTE_SANDBOX_HTTP and parsed.scheme != "https":
+        return "REMOTE_SANDBOX_URL must use https:// in production."
+    return None
+
+
+def _read_stream_bounded(
+    pipe,
+    buffer_out: bytearray,
+    truncated_flag: List[bool],
+    overflow_event: threading.Event,
+    max_store_bytes: int = MAX_OUTPUT_BYTES,
+    max_kill_bytes: int = MAX_KILL_OUTPUT_BYTES,
+) -> None:
+    """Read subprocess pipe in small chunks, capping memory usage and signaling runaway output."""
+    total_read = 0
+    try:
+        while True:
+            chunk = pipe.read(4096)
+            if not chunk:
+                break
+            total_read += len(chunk)
+            remaining = max_store_bytes - len(buffer_out)
+            if remaining > 0:
+                buffer_out.extend(chunk[:remaining])
+            if len(chunk) > remaining or total_read > max_store_bytes:
+                truncated_flag[0] = True
+            if total_read >= max_kill_bytes:
+                overflow_event.set()
+                break
+    except Exception:
+        pass
+    finally:
+        try:
+            pipe.close()
+        except Exception:
+            pass
 
 
 def reset_docker_probe_cache() -> None:
@@ -108,11 +162,12 @@ def check_docker_available() -> Dict[str, Any]:
 def get_sandbox_info() -> Dict[str, Any]:
     """Return honest, verified capability & isolation status for the configured execution backend."""
     if SANDBOX_MODE == "remote":
-        if not REMOTE_SANDBOX_URL:
+        url_err = _validate_remote_url(REMOTE_SANDBOX_URL)
+        if url_err:
             return {
                 "mode": "remote-misconfigured",
                 "is_hard_isolated": False,
-                "isolation_note": "SANDBOX_MODE=remote is set but REMOTE_SANDBOX_URL is empty.",
+                "isolation_note": url_err,
             }
         return {
             "mode": "remote",
@@ -188,18 +243,55 @@ def _validate_safe_python(code: str, allow_input: bool = False) -> str | None:
 
 def _run_remote(code: str, stdin_data: str = "") -> Dict[str, Any]:
     start = time.perf_counter()
+    url_err = _validate_remote_url(REMOTE_SANDBOX_URL)
+    if url_err:
+        return {
+            "stdout": "",
+            "stderr": url_err,
+            "exit_code": -1,
+            "timed_out": False,
+            "runtime_ms": 0.0,
+            "sandbox_mode": "remote-misconfigured",
+            "is_hard_isolated": False,
+            "http_status": 503,
+        }
+
     headers = {"Content-Type": "application/json"}
     if REMOTE_SANDBOX_API_KEY:
         headers["Authorization"] = f"Bearer {REMOTE_SANDBOX_API_KEY}"
+    resp = None
     try:
         resp = requests.post(
             REMOTE_SANDBOX_URL,
             json={"language": "python", "code": code, "stdin": stdin_data[:MAX_STDIN_CHARS], "timeout": SANDBOX_TIMEOUT_SECONDS},
             headers=headers,
-            timeout=SANDBOX_TIMEOUT_SECONDS + 4,
+            timeout=(3, SANDBOX_TIMEOUT_SECONDS + 4),
+            stream=True,
         )
         resp.raise_for_status()
-        data = resp.json()
+
+        # Stream response body with strict memory bound before JSON parsing
+        raw_buf = bytearray()
+        for chunk in resp.iter_content(chunk_size=4096):
+            if not chunk:
+                continue
+            raw_buf.extend(chunk)
+            if len(raw_buf) > MAX_REMOTE_RESPONSE_BYTES:
+                return {
+                    "stdout": "",
+                    "stderr": "Remote sandbox response exceeded maximum allowed size.",
+                    "exit_code": -1,
+                    "timed_out": False,
+                    "runtime_ms": round((time.perf_counter() - start) * 1000, 1),
+                    "sandbox_mode": "remote-unavailable",
+                    "is_hard_isolated": False,
+                    "http_status": 503,
+                }
+
+        data = json.loads(raw_buf.decode("utf-8", errors="replace"))
+        if not isinstance(data, dict):
+            raise ValueError("Remote sandbox returned non-object JSON payload.")
+
         stdout = str(data.get("stdout", ""))[:MAX_OUTPUT_CHARS]
         stderr = str(data.get("stderr", ""))[:MAX_OUTPUT_CHARS]
         exit_code = int(data.get("exit_code", 0 if not stderr else 1))
@@ -225,6 +317,12 @@ def _run_remote(code: str, stdin_data: str = "") -> Dict[str, Any]:
             "is_hard_isolated": False,
             "http_status": 503,
         }
+    finally:
+        if resp is not None:
+            try:
+                resp.close()
+            except Exception:
+                pass
 
 
 def _run_subprocess(script_path: Path, stdin_data: str = "") -> Dict[str, Any]:
@@ -270,49 +368,14 @@ def _run_subprocess(script_path: Path, stdin_data: str = "") -> Dict[str, Any]:
         clean_env = {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"}
 
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             cmd,
-            input=capped_stdin,
-            capture_output=True,
-            text=True,
-            timeout=SANDBOX_TIMEOUT_SECONDS,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             cwd=str(script_path.parent),
             env=clean_env,
         )
-        elapsed_ms = round((time.perf_counter() - start) * 1000, 1)
-
-        # Docker daemon/engine startup failure codes (125: docker error, 126: permission/not exec, 127: not found)
-        if SANDBOX_MODE == "docker" and proc.returncode in (125, 126, 127):
-            return {
-                "stdout": "",
-                "stderr": f"Docker sandbox startup failed (exit {proc.returncode}): {(proc.stderr or proc.stdout).strip()[:400]}",
-                "exit_code": proc.returncode,
-                "timed_out": False,
-                "runtime_ms": elapsed_ms,
-                "sandbox_mode": "docker-startup-failed",
-                "is_hard_isolated": False,
-                "http_status": 503,
-            }
-
-        return {
-            "stdout": (proc.stdout or "")[:MAX_OUTPUT_CHARS],
-            "stderr": (proc.stderr or "")[:MAX_OUTPUT_CHARS],
-            "exit_code": proc.returncode,
-            "timed_out": False,
-            "runtime_ms": elapsed_ms,
-            "sandbox_mode": mode_used,
-            "is_hard_isolated": is_hard_isolated,
-        }
-    except subprocess.TimeoutExpired:
-        return {
-            "stdout": "",
-            "stderr": f"Execution timed out after {SANDBOX_TIMEOUT_SECONDS}s (possible infinite loop or waiting for input).",
-            "exit_code": -1,
-            "timed_out": True,
-            "runtime_ms": round((time.perf_counter() - start) * 1000, 1),
-            "sandbox_mode": mode_used,
-            "is_hard_isolated": is_hard_isolated,
-        }
     except FileNotFoundError as exc:
         # NEVER silently fall back to local execution when docker mode is requested!
         return {
@@ -325,6 +388,97 @@ def _run_subprocess(script_path: Path, stdin_data: str = "") -> Dict[str, Any]:
             "is_hard_isolated": False,
             "http_status": 503,
         }
+
+    out_buf = bytearray()
+    err_buf = bytearray()
+    out_trunc = [False]
+    err_trunc = [False]
+    overflow = threading.Event()
+
+    t_out = threading.Thread(
+        target=_read_stream_bounded,
+        args=(proc.stdout, out_buf, out_trunc, overflow),
+        daemon=True,
+    )
+    t_err = threading.Thread(
+        target=_read_stream_bounded,
+        args=(proc.stderr, err_buf, err_trunc, overflow),
+        daemon=True,
+    )
+    t_out.start()
+    t_err.start()
+
+    # Feed capped stdin without blocking forever if child exits early
+    try:
+        if proc.stdin is not None:
+            if capped_stdin:
+                proc.stdin.write(capped_stdin.encode("utf-8", errors="replace"))
+            proc.stdin.close()
+    except OSError:
+        pass
+
+    timed_out = False
+    deadline = start + SANDBOX_TIMEOUT_SECONDS
+    while proc.poll() is None:
+        if overflow.is_set():
+            proc.kill()
+            break
+        if time.perf_counter() >= deadline:
+            timed_out = True
+            proc.kill()
+            break
+        time.sleep(0.01)
+
+    try:
+        proc.wait(timeout=1.5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=1.0)
+    t_out.join(timeout=1.0)
+    t_err.join(timeout=1.0)
+
+    elapsed_ms = round((time.perf_counter() - start) * 1000, 1)
+    stdout_text = out_buf.decode("utf-8", errors="replace")[:MAX_OUTPUT_CHARS]
+    stderr_text = err_buf.decode("utf-8", errors="replace")[:MAX_OUTPUT_CHARS]
+    if out_trunc[0] or overflow.is_set():
+        stdout_text = (stdout_text[: MAX_OUTPUT_CHARS - 60] + "\n[stdout truncated: output limit exceeded]").strip()
+    if err_trunc[0]:
+        stderr_text = (stderr_text[: MAX_OUTPUT_CHARS - 60] + "\n[stderr truncated: output limit exceeded]").strip()
+    rc = proc.returncode if proc.returncode is not None else -1
+
+    if timed_out:
+        return {
+            "stdout": "",
+            "stderr": f"Execution timed out after {SANDBOX_TIMEOUT_SECONDS}s (possible infinite loop or waiting for input).",
+            "exit_code": -1,
+            "timed_out": True,
+            "runtime_ms": elapsed_ms,
+            "sandbox_mode": mode_used,
+            "is_hard_isolated": is_hard_isolated,
+        }
+
+    # Docker daemon/engine startup failure codes (125: docker error, 126: permission/not exec, 127: not found)
+    if SANDBOX_MODE == "docker" and rc in (125, 126, 127):
+        return {
+            "stdout": "",
+            "stderr": f"Docker sandbox startup failed (exit {rc}): {stderr_text.strip()[:400]}",
+            "exit_code": rc,
+            "timed_out": False,
+            "runtime_ms": elapsed_ms,
+            "sandbox_mode": "docker-startup-failed",
+            "is_hard_isolated": False,
+            "http_status": 503,
+        }
+
+    return {
+        "stdout": stdout_text,
+        "stderr": stderr_text,
+        "exit_code": -1 if overflow.is_set() else rc,
+        "timed_out": False,
+        "runtime_ms": elapsed_ms,
+        "sandbox_mode": mode_used,
+        "is_hard_isolated": is_hard_isolated,
+    }
 
 
 def _check_isolation_gate() -> Dict[str, Any] | None:

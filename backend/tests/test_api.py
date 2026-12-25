@@ -45,7 +45,7 @@ class CodeMentorAPITest(unittest.TestCase):
             json={
                 "full_name": "Unit Tester",
                 "email": "unit@codementor.test",
-                "password": "password123",
+                "password": "StrongPass123!",
                 "skill_level": "Intermediate",
             },
         )
@@ -110,7 +110,7 @@ class CodeMentorAPITest(unittest.TestCase):
     def test_quiz_interview_roadmap_snippets_feedback_report(self) -> None:
         su = self.client.post(
             "/api/auth/signup",
-            json={"full_name": "Flow Tester", "email": "flow@codementor.test", "password": "password123"},
+            json={"full_name": "Flow Tester", "email": "flow@codementor.test", "password": "StrongPass123!"},
         )
         self.assertEqual(su.status_code, 200)
         hdr = {"Authorization": f"Bearer {su.json()['token']}"}

@@ -33,7 +33,7 @@ class SecurityAndHardeningTest(unittest.TestCase):
     def _signup(self, email: str, name: str) -> tuple[str, dict]:
         r = self.client.post(
             "/api/auth/signup",
-            json={"full_name": name, "email": email, "password": "strongpassword123"},
+            json={"full_name": name, "email": email, "password": "StrongPass123!"},
         )
         self.assertEqual(r.status_code, 200)
         return r.json()["token"], {"Authorization": f"Bearer {r.json()['token']}"}

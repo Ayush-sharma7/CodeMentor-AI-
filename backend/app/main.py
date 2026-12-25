@@ -3,6 +3,7 @@ from __future__ import annotations
 import hmac
 import re
 import time as _time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -16,15 +17,17 @@ from .ai_engine import AIMentorEngine
 from .ai_guards import user_quota
 from .analyzer import analyze_code
 from .auth import (
+    configure_revocation_store,
     create_quiz_token,
     create_token,
     invalidate_user_sessions,
     revoke_token,
+    validate_password_policy,
     verify_quiz_token,
     verify_token,
 )
 from .metrics import metrics
-from .middleware import ProductionMiddleware
+from .middleware import ProductionMiddleware, resolve_client_ip
 from .config import (
     ADMIN_API_KEY,
     ADMIN_EMAILS,
@@ -106,6 +109,9 @@ else:
     db = LocalDatabase()
     ACTIVE_DB_PROVIDER = "sqlite"
 
+# Wire persistent shared session revocation store across instances
+configure_revocation_store(db)
+
 rag = LocalRAGEngine(KNOWLEDGE_BASE_DIR, writable_dir=WRITABLE_KB_DIR)
 recommender = ProblemRecommender()
 ai_engine = AIMentorEngine(rag)
@@ -165,8 +171,9 @@ class FeedbackRequest(BaseModel):
     message: str = Field(..., min_length=3, max_length=2000)
 
 
-# Keep lightweight lookup for dynamically generated quizzes
-_GENERATED_QUIZ_CACHE: Dict[str, Dict[str, Any]] = {}
+# Bounded cache for dynamically generated quizzes (stateless quiz_token is primary)
+_MAX_QUIZ_CACHE = 256
+_GENERATED_QUIZ_CACHE: OrderedDict[str, Dict[str, Any]] = OrderedDict()
 
 
 class KnowledgeUploadRequest(BaseModel):
@@ -314,8 +321,8 @@ def _build_guest_dashboard() -> Dict[str, Any]:
 def _quota_subject(request: Request, user_id: Optional[str]) -> str:
     if user_id:
         return f"user:{user_id}"
-    forwarded = request.headers.get("x-forwarded-for", "").strip()
-    ip = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "unknown")
+    peer = request.client.host if request.client else "unknown"
+    ip = resolve_client_ip(peer, dict(request.headers))
     return f"anon:{ip}"
 
 
@@ -324,6 +331,9 @@ def _quota_subject(request: Request, user_id: Optional[str]) -> str:
 def signup(req: SignUpRequest) -> Dict[str, Any]:
     if "@" not in req.email or "." not in req.email.split("@")[-1]:
         raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+    pwd_err = validate_password_policy(req.password)
+    if pwd_err:
+        raise HTTPException(status_code=400, detail=pwd_err)
     try:
         user = db.create_user(
             email=req.email,
@@ -391,6 +401,9 @@ def change_password(
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     user_id = _require_user_id(authorization)
+    pwd_err = validate_password_policy(req.new_password)
+    if pwd_err:
+        raise HTTPException(status_code=400, detail=pwd_err)
     try:
         db.change_password(user_id, req.current_password, req.new_password)
     except PermissionError as exc:
@@ -893,6 +906,9 @@ def generate_quiz(req: QuizGenerateRequest) -> Dict[str, Any]:
     for q in raw_qs:
         qid = str(q["id"])
         _GENERATED_QUIZ_CACHE[qid] = q
+        _GENERATED_QUIZ_CACHE.move_to_end(qid)
+        while len(_GENERATED_QUIZ_CACHE) > _MAX_QUIZ_CACHE:
+            _GENERATED_QUIZ_CACHE.popitem(last=False)
         safe_qs.append({"id": qid, "topic": q["topic"], "question": q["question"], "options": q["options"]})
     quiz_token = create_quiz_token(raw_qs)
     return {"topic": req.topic, "difficulty": req.difficulty, "questions": safe_qs, "quiz_token": quiz_token}

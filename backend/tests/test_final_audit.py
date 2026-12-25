@@ -38,7 +38,7 @@ class FinalSecurityAuditTest(unittest.TestCase):
     def _signup(self, email: str, name: str = "Audit User") -> tuple[str, dict]:
         r = self.client.post(
             "/api/auth/signup",
-            json={"full_name": name, "email": email, "password": "strongpassword123"},
+            json={"full_name": name, "email": email, "password": "StrongPass123!"},
         )
         self.assertEqual(r.status_code, 200)
         token = r.json()["token"]
@@ -109,19 +109,19 @@ class FinalSecurityAuditTest(unittest.TestCase):
         self.assertEqual(self.client.get("/api/auth/me", headers=hdr).status_code, 401)
 
         # Sign back in, change password -> old token invalidated
-        si = self.client.post("/api/auth/signin", json={"email": "revoke@test.dev", "password": "strongpassword123"})
+        si = self.client.post("/api/auth/signin", json={"email": "revoke@test.dev", "password": "StrongPass123!"})
         self.assertEqual(si.status_code, 200)
         hdr2 = {"Authorization": f"Bearer {si.json()['token']}"}
         ch = self.client.post(
             "/api/auth/change-password",
             headers=hdr2,
-            json={"current_password": "strongpassword123", "new_password": "newstrongpassword456"},
+            json={"current_password": "StrongPass123!", "new_password": "NewStrongPass456!"},
         )
         self.assertEqual(ch.status_code, 200)
         self.assertEqual(self.client.get("/api/auth/me", headers=hdr2).status_code, 401)
 
         # Cleanup using new password
-        si2 = self.client.post("/api/auth/signin", json={"email": "revoke@test.dev", "password": "newstrongpassword456"})
+        si2 = self.client.post("/api/auth/signin", json={"email": "revoke@test.dev", "password": "NewStrongPass456!"})
         self.assertEqual(si2.status_code, 200)
         self.client.delete("/api/auth/account", headers={"Authorization": f"Bearer {si2.json()['token']}"})
 

@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -12,6 +13,39 @@ from typing import Any, Dict, Optional
 
 TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7  # 7 days
 _MIN_PROD_SECRET_LEN = 32
+_MAX_REVOCATION_ENTRIES = 10000
+
+_COMMON_WEAK_PASSWORDS = {
+    "password",
+    "password1",
+    "password123",
+    "12345678",
+    "123456789",
+    "1234567890",
+    "qwerty123",
+    "letmein1",
+    "welcome1",
+    "admin123",
+    "codementor",
+    "codementor1",
+}
+
+
+def validate_password_policy(password: str) -> Optional[str]:
+    """Return an error string if password fails policy, or None when acceptable."""
+    pwd = password or ""
+    if len(pwd) < 8:
+        return "Password must be at least 8 characters long."
+    if len(pwd) > 128:
+        return "Password must be at most 128 characters long."
+    if pwd.strip().lower() in _COMMON_WEAK_PASSWORDS:
+        return "Password is too common. Please choose a stronger password."
+    has_upper = bool(re.search(r"[A-Z]", pwd))
+    has_lower = bool(re.search(r"[a-z]", pwd))
+    has_digit_or_sym = bool(re.search(r"[\d\W_]", pwd))
+    if not (has_upper and has_lower and has_digit_or_sym):
+        return "Password must include at least one uppercase letter, one lowercase letter, and one number or symbol."
+    return None
 
 
 def _load_auth_secret() -> bytes:
@@ -32,27 +66,41 @@ def _load_auth_secret() -> bytes:
 
 _AUTH_SECRET = _load_auth_secret()
 
-# In-memory revocation store (best-effort per process; bounded & auto-pruned)
+# Optional shared persistent revocation store (SQLite / Supabase repository)
+_REVOCATION_STORE = None
+
+# Bounded in-memory fallback (used only when no persistent store is configured)
 _REVOKED_LOCK = threading.Lock()
 _REVOKED_JTIS: Dict[str, int] = {}
 _USER_INVALID_BEFORE: Dict[str, int] = {}
 
 
-def reset_revocations() -> None:
-    """Clear revocation stores (used in automated tests)."""
+def configure_revocation_store(store: Any) -> None:
+    """Attach a persistent DB store implementing revocation methods for cross-instance invalidation."""
+    global _REVOCATION_STORE
+    _REVOCATION_STORE = store
+
+
+def reset_revocations(clear_store: bool = False) -> None:
+    """Clear in-memory revocation caches (and optionally attached store in tests)."""
     with _REVOKED_LOCK:
         _REVOKED_JTIS.clear()
         _USER_INVALID_BEFORE.clear()
+    if clear_store and _REVOCATION_STORE is not None:
+        if hasattr(_REVOCATION_STORE, "clear_revocations"):
+            _REVOCATION_STORE.clear_revocations()
 
 
 def _prune_revocations(now: int) -> None:
     expired = [jti for jti, exp in _REVOKED_JTIS.items() if exp < now]
     for jti in expired:
         del _REVOKED_JTIS[jti]
-    if len(_REVOKED_JTIS) > 10000:
-        # Drop oldest entries if store exceeds bound
+    if len(_REVOKED_JTIS) > _MAX_REVOCATION_ENTRIES:
         for jti in list(_REVOKED_JTIS.keys())[:2000]:
             del _REVOKED_JTIS[jti]
+    if len(_USER_INVALID_BEFORE) > _MAX_REVOCATION_ENTRIES:
+        for uid in list(_USER_INVALID_BEFORE.keys())[:2000]:
+            del _USER_INVALID_BEFORE[uid]
 
 
 def hash_password(password: str, salt: str | None = None) -> str:
@@ -111,7 +159,7 @@ def create_token(user_id: str, email: str, ttl_seconds: int = TOKEN_TTL_SECONDS)
 
 
 def verify_token(token: str) -> Optional[Dict[str, Any]]:
-    """Verify HMAC signature, header, expiry, and revocation status. Returns payload dict or None."""
+    """Verify HMAC signature, header, expiry, and shared/local revocation status."""
     try:
         parts = token.strip().split(".")
         if len(parts) != 3:
@@ -137,6 +185,15 @@ def verify_token(token: str) -> Optional[Dict[str, Any]]:
             return None
         jti = str(data.get("jti") or "")
 
+        # Check persistent shared revocation store first (cross-instance safe)
+        if _REVOCATION_STORE is not None:
+            if jti and _REVOCATION_STORE.is_jti_revoked(jti):
+                return None
+            invalid_before = _REVOCATION_STORE.get_user_invalid_before(sub)
+            if invalid_before is not None and iat <= invalid_before:
+                return None
+
+        # Also check process-local bounded cache
         with _REVOKED_LOCK:
             _prune_revocations(now)
             if jti and jti in _REVOKED_JTIS:
@@ -150,22 +207,27 @@ def verify_token(token: str) -> Optional[Dict[str, Any]]:
 
 
 def revoke_token(token: str) -> bool:
-    """Revoke a specific valid token immediately (used on signout)."""
+    """Revoke a specific valid token immediately across all instances."""
     data = verify_token(token)
     if not data:
         return False
     jti = str(data.get("jti") or "")
+    sub = str(data.get("sub") or "")
     exp = int(data.get("exp", int(time.time()) + TOKEN_TTL_SECONDS))
     if not jti:
         return False
+    if _REVOCATION_STORE is not None:
+        _REVOCATION_STORE.revoke_jti(jti, sub, exp)
     with _REVOKED_LOCK:
         _REVOKED_JTIS[jti] = exp
     return True
 
 
 def invalidate_user_sessions(user_id: str) -> None:
-    """Invalidate all tokens issued at or before now for a user (password change / account delete)."""
+    """Invalidate all tokens issued at or before now for a user across all instances."""
     now = int(time.time())
+    if _REVOCATION_STORE is not None:
+        _REVOCATION_STORE.set_user_invalid_before(user_id, now)
     with _REVOKED_LOCK:
         _USER_INVALID_BEFORE[user_id] = now
 

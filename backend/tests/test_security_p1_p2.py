@@ -1,0 +1,224 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from fastapi.testclient import TestClient
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BACKEND_DIR))
+
+_TMP_DB = Path(tempfile.gettempdir()) / "codementor_p1p2_test.db"
+_TMP_DB.unlink(missing_ok=True)
+os.environ["SQLITE_DB_PATH"] = str(_TMP_DB)
+
+from app import auth as auth_mod  # noqa: E402
+from app import middleware as mw_mod  # noqa: E402
+from app import sandbox as sb_mod  # noqa: E402
+from app.ai_guards import UserAIQuota  # noqa: E402
+from app.db import LocalDatabase  # noqa: E402
+from app.main import app  # noqa: E402
+
+
+class SecurityP1P2Test(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.client = TestClient(app)
+
+    def setUp(self) -> None:
+        mw_mod.reset_rate_limits()
+
+    # ── 1. X-Forwarded-For trust hardening ──────────────────────────────────
+    def test_resolve_client_ip_rejects_spoofed_xff(self) -> None:
+        # Default: ignore arbitrary client X-Forwarded-For completely
+        ip = mw_mod.resolve_client_ip(
+            "203.0.113.10",
+            {"x-forwarded-for": "1.2.3.4, 5.6.7.8"},
+            trusted_proxy_ips=[],
+            trust_proxy_headers=False,
+            is_vercel=False,
+        )
+        self.assertEqual(ip, "203.0.113.10")
+
+        # Untrusted peer cannot spoof XFF even when TRUSTED_PROXY_IPS is set
+        ip2 = mw_mod.resolve_client_ip(
+            "198.51.100.55",
+            {"x-forwarded-for": "8.8.8.8"},
+            trusted_proxy_ips=["10.0.0.0/8"],
+            trust_proxy_headers=False,
+            is_vercel=False,
+        )
+        self.assertEqual(ip2, "198.51.100.55")
+
+        # Trusted proxy peer walks right-to-left skipping trusted hops (blocks left-side spoof)
+        ip3 = mw_mod.resolve_client_ip(
+            "10.0.0.2",
+            {"x-forwarded-for": "1.1.1.1, 203.0.113.99, 10.0.0.5"},
+            trusted_proxy_ips=["10.0.0.0/8"],
+            trust_proxy_headers=False,
+            is_vercel=False,
+        )
+        self.assertEqual(ip3, "203.0.113.99")
+
+        # Vercel edge uses x-vercel-forwarded-for rightmost hop when enabled
+        ip4 = mw_mod.resolve_client_ip(
+            "127.0.0.1",
+            {"x-vercel-forwarded-for": "9.9.9.9, 198.51.100.20"},
+            trusted_proxy_ips=[],
+            trust_proxy_headers=True,
+            is_vercel=True,
+        )
+        self.assertEqual(ip4, "198.51.100.20")
+
+    # ── 2. Persistent cross-instance session revocation ─────────────────────
+    def test_persistent_session_revocation_across_instances(self) -> None:
+        shared_path = Path(tempfile.gettempdir()) / "codementor_revocation_shared.db"
+        shared_path.unlink(missing_ok=True)
+        orig_store = auth_mod._REVOCATION_STORE
+        try:
+            db_instance_1 = LocalDatabase(db_path=shared_path)
+            auth_mod.configure_revocation_store(db_instance_1)
+
+            tok_logout = auth_mod.create_token("user-a", "a@test.dev")
+            self.assertIsNotNone(auth_mod.verify_token(tok_logout))
+            self.assertTrue(auth_mod.revoke_token(tok_logout))
+
+            # Simulate completely fresh worker process (clear all in-memory state + new DB handle)
+            auth_mod.reset_revocations(clear_store=False)
+            db_instance_2 = LocalDatabase(db_path=shared_path)
+            auth_mod.configure_revocation_store(db_instance_2)
+            self.assertIsNone(auth_mod.verify_token(tok_logout))
+
+            # Simulate password change session invalidation across instances
+            tok_pwd = auth_mod.create_token("user-b", "b@test.dev")
+            self.assertIsNotNone(auth_mod.verify_token(tok_pwd))
+            auth_mod.invalidate_user_sessions("user-b")
+
+            auth_mod.reset_revocations(clear_store=False)
+            db_instance_3 = LocalDatabase(db_path=shared_path)
+            auth_mod.configure_revocation_store(db_instance_3)
+            self.assertIsNone(auth_mod.verify_token(tok_pwd))
+        finally:
+            auth_mod.configure_revocation_store(orig_store)
+            shared_path.unlink(missing_ok=True)
+
+    # ── 3. Bounded streaming sandbox output (no OOM on runaway output) ──────
+    def test_sandbox_streaming_kills_runaway_stdout_early(self) -> None:
+        with patch.object(sb_mod, "SANDBOX_TIMEOUT_SECONDS", 3):
+            t0 = time.perf_counter()
+            res = sb_mod.execute_python("while True:\n    print('X' * 4096)\n")
+            elapsed = time.perf_counter() - t0
+            self.assertEqual(res["status"], "Error")
+            self.assertLessEqual(len(res["stdout"]), sb_mod.MAX_OUTPUT_CHARS)
+            self.assertIn("truncated", res["stdout"].lower())
+            self.assertLess(elapsed, 2.5, "Runaway output should be killed before full timeout")
+
+    # ── 4. Actual chunked body size enforcement (no Content-Length header) ──
+    def test_chunked_request_body_over_limit_rejected_413(self) -> None:
+        async def run_chunked_request(chunks: list[bytes]) -> int:
+            sent_status = 0
+
+            async def app_stub(scope, receive, send):
+                while True:
+                    msg = await receive()
+                    if not msg.get("more_body", False):
+                        break
+                await send({"type": "http.response.start", "status": 200, "headers": []})
+                await send({"type": "http.response.body", "body": b"ok"})
+
+            mw = mw_mod.ProductionMiddleware(app_stub)
+            idx = 0
+
+            async def fake_receive():
+                nonlocal idx
+                if idx < len(chunks):
+                    c = chunks[idx]
+                    idx += 1
+                    return {"type": "http.request", "body": c, "more_body": idx < len(chunks)}
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            async def fake_send(msg):
+                nonlocal sent_status
+                if msg["type"] == "http.response.start":
+                    sent_status = msg["status"]
+
+            # No Content-Length header at all (simulates Transfer-Encoding: chunked)
+            scope = {
+                "type": "http",
+                "method": "POST",
+                "path": "/api/analyze",
+                "headers": [(b"content-type", b"application/json")],
+                "client": ("127.0.0.1", 12345),
+            }
+            await mw(scope, fake_receive, fake_send)
+            return sent_status
+
+        with patch.object(mw_mod, "MAX_REQUEST_BYTES", 500):
+            # Over limit across multiple chunks -> 413
+            st_big = asyncio.run(run_chunked_request([b"a" * 300, b"b" * 300]))
+            self.assertEqual(st_big, 413)
+            # Legitimate payload under limit -> 200
+            st_ok = asyncio.run(run_chunked_request([b'{"code":"print(1)"}']))
+            self.assertEqual(st_ok, 200)
+
+    # ── 5. Strong password policy ───────────────────────────────────────────
+    def test_password_policy_enforced(self) -> None:
+        for weak in ("short", "alllowercase123", "NoDigitsHere!", "password", "12345678"):
+            r = self.client.post(
+                "/api/auth/signup",
+                json={"full_name": "Weak Test", "email": "weak@test.dev", "password": weak},
+            )
+            self.assertIn(r.status_code, (400, 422), f"Should reject weak password: {weak}")
+
+        strong = self.client.post(
+            "/api/auth/signup",
+            json={"full_name": "Strong Test", "email": "strong@test.dev", "password": "StrongPass123!"},
+        )
+        self.assertEqual(strong.status_code, 200)
+        self.client.delete("/api/auth/account", headers={"Authorization": f"Bearer {strong.json()['token']}"})
+
+    # ── 6. Remote sandbox URL validation & streaming response cap ───────────
+    def test_remote_sandbox_url_validation_and_oversized_response(self) -> None:
+        with patch.object(sb_mod, "IS_PRODUCTION", True), \
+             patch.object(sb_mod, "ALLOW_INSECURE_REMOTE_SANDBOX_HTTP", False):
+            self.assertIsNotNone(sb_mod._validate_remote_url("http://insecure.example.com/run"))
+            self.assertIsNone(sb_mod._validate_remote_url("https://secure.example.com/run"))
+            self.assertIsNotNone(sb_mod._validate_remote_url("ftp://bad.example.com/run"))
+
+        fake_resp = MagicMock()
+        fake_resp.raise_for_status.return_value = None
+        fake_resp.iter_content.return_value = [b"A" * 4096] * 30  # > 64 KB cap
+        with patch.object(sb_mod, "SANDBOX_MODE", "remote"), \
+             patch.object(sb_mod, "REMOTE_SANDBOX_URL", "https://sandbox.example.com/run"), \
+             patch("app.sandbox.requests.post", return_value=fake_resp):
+            res = sb_mod.execute_python("print(1)")
+            self.assertEqual(res["status"], "Error")
+            self.assertEqual(res.get("http_status"), 503)
+            self.assertIn("exceeded maximum allowed size", res["stderr"].lower())
+
+    # ── 7. Bounded in-memory rate-limit & quota stores ──────────────────────
+    def test_in_memory_bounds_eviction(self) -> None:
+        with patch.object(mw_mod, "MAX_RATE_LIMIT_KEYS", 5):
+            now = time.time()
+            for i in range(12):
+                mw_mod._buckets[f"api:10.0.0.{i}"] = mw_mod.deque([now])
+            mw_mod._last_prune_ts = 0.0
+            mw_mod._prune_buckets(now)
+            self.assertLessEqual(len(mw_mod._buckets), 5)
+
+        q = UserAIQuota(max_requests=5, max_tokens=1000)
+        q.MAX_TRACKED_USERS = 4
+        for i in range(10):
+            q.record(f"u-{i}", 10)
+        self.assertLessEqual(len(q._usage), 4)
+
+
+if __name__ == "__main__":
+    unittest.main()
