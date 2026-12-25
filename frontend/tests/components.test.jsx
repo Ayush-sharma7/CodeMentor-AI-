@@ -16,7 +16,9 @@ import AuthModal from '../src/components/AuthModal.jsx'
 import DashboardView from '../src/components/DashboardView.jsx'
 import AssistantView from '../src/components/AssistantView.jsx'
 import DsaLearningView from '../src/components/DsaLearningView.jsx'
+import InterviewView from '../src/components/InterviewView.jsx'
 import PlaygroundView from '../src/components/PlaygroundView.jsx'
+import QuizView from '../src/components/QuizView.jsx'
 import { api } from '../src/api.js'
 import {
   formatErrorDetail,
@@ -124,8 +126,82 @@ describe('PlaygroundView', () => {
       sandbox_mode: 'local-restricted',
     })
     render(<PlaygroundView health={{ sandbox_isolated: false, sandbox_mode: 'local-restricted' }} onAskAI={vi.fn()} />)
-    expect(screen.getByText(/Local Restricted Subprocess/i)).toBeInTheDocument()
+    expect(screen.getByText(/Trusted Dev Only \(Not Isolated\)/i)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Run/i }))
     await waitFor(() => expect(screen.getByText('Hello Coder')).toBeInTheDocument())
+  })
+})
+
+describe('AI unavailable badges', () => {
+  it('shows AI unavailable badge in AssistantView follow-up chat when fallback is used', async () => {
+    vi.spyOn(api, 'presets').mockResolvedValue({ presets: [] })
+    vi.spyOn(api, 'assistantStream').mockResolvedValue({
+      mode: 'explain',
+      level: 'beginner',
+      provider: 'demo',
+      summary: 'Explained code.',
+      hints: ['Check loop bounds.'],
+      rag_sources: [],
+      agent_trace: [],
+      tutor_steps: [],
+      usage: { total_tokens: 10 },
+      ai_unavailable: false,
+    })
+    vi.spyOn(api, 'chat').mockResolvedValue({
+      reply: 'Offline Socratic hint.',
+      provider: 'demo',
+      ai_unavailable: true,
+      ai_error: 'Gemini unreachable',
+      rag_sources: [],
+    })
+    render(<AssistantView isAdmin={false} onOpenInPlayground={vi.fn()} onRefreshDashboard={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: /^Explain$/i }))
+    await waitFor(() => expect(screen.getByText(/Explained code/i)).toBeInTheDocument())
+    fireEvent.change(screen.getByPlaceholderText(/Ask a follow-up question/i), { target: { value: 'Why?' } })
+    fireEvent.submit(screen.getByPlaceholderText(/Ask a follow-up question/i).closest('form'))
+    await waitFor(() => expect(screen.getByText('AI unavailable')).toBeInTheDocument())
+    expect(screen.getByText('Offline Socratic hint.')).toBeInTheDocument()
+  })
+
+  it('shows AI unavailable badge in QuizView when fallback bank is used', async () => {
+    vi.spyOn(api, 'generateQuiz').mockResolvedValue({
+      topic: 'Mixed',
+      difficulty: 'Beginner',
+      questions: [{ id: 'q1', topic: 'Arrays', question: 'What is len([1,2])?', options: ['1', '2', '3', '0'] }],
+      quiz_token: 'cmq2.fake.fake',
+      provider: 'demo',
+      ai_unavailable: true,
+      ai_error: 'Gemini unavailable',
+    })
+    render(<QuizView quizHistory={[]} onRefreshDashboard={vi.fn()} />)
+    await waitFor(() => expect(screen.getByText(/AI unavailable/i)).toBeInTheDocument())
+  })
+
+  it('shows AI unavailable badge in InterviewView on start and evaluation fallback', async () => {
+    vi.spyOn(api.interview, 'history').mockResolvedValue({ history: [] })
+    vi.spyOn(api.interview, 'start').mockResolvedValue({
+      session: { id: 'int-1', topic: 'Arrays', difficulty: 'Beginner', question: 'Explain Two Sum.', hint: 'Use a dict.' },
+      provider: 'demo',
+      ai_unavailable: true,
+      ai_error: 'Gemini unavailable',
+    })
+    vi.spyOn(api.interview, 'evaluate').mockResolvedValue({
+      id: 'int-1',
+      score: 70,
+      verdict: 'Good',
+      feedback: { strengths: ['Mentioned hash map.'], mistakes: [], improvements: [], sample_solution: 'Use dict.' },
+      provider: 'demo',
+      ai_unavailable: true,
+      ai_error: 'Gemini unavailable',
+    })
+    render(<InterviewView onRefreshDashboard={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: /Start Interview/i }))
+    await waitFor(() => expect(screen.getByText('Explain Two Sum.')).toBeInTheDocument())
+    expect(screen.getAllByText('AI unavailable').length).toBe(1)
+
+    fireEvent.change(screen.getByPlaceholderText(/Type your interview answer/i), { target: { value: 'Use a hashmap for O(n).' } })
+    fireEvent.click(screen.getByRole('button', { name: /Evaluate My Answer/i }))
+    await waitFor(() => expect(screen.getByText('70/100')).toBeInTheDocument())
+    expect(screen.getAllByText('AI unavailable').length).toBe(2)
   })
 })

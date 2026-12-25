@@ -6,6 +6,7 @@ import {
   Sparkles,
   RotateCcw,
   Loader2,
+  AlertTriangle,
 } from 'lucide-react'
 import { api } from '../api.js'
 import { ListSkeleton } from './Skeleton.jsx'
@@ -37,6 +38,8 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
   const [result, setResult] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [aiUnavailable, setAiUnavailable] = useState(false)
+  const [aiError, setAiError] = useState('')
   const lastKeyRef = React.useRef('')
 
   useEffect(() => {
@@ -65,6 +68,8 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
       const res = await api.generateQuiz({ topic: t, difficulty: lvl, count: n })
       setQuestions(res.questions || [])
       setQuizToken(res.quiz_token || '')
+      setAiUnavailable(!!res.ai_unavailable)
+      setAiError(res.ai_error || '')
     } catch (err) {
       setError(err?.message || 'Could not generate quiz. Please try again.')
     } finally {
@@ -133,6 +138,16 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
               New Quiz
             </button>
           </div>
+
+          {aiUnavailable && (
+            <div
+              title={aiError || 'Live AI model was unavailable; showing curated quiz bank.'}
+              className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-full bg-rose-500/15 border border-rose-500/35 text-rose-200 font-medium"
+            >
+              <AlertTriangle className="w-3 h-3" />
+              AI unavailable — showing curated quiz bank
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-3 pt-1 border-t border-slate-800">
             <label className="text-[11px] text-slate-400 flex items-center gap-2">

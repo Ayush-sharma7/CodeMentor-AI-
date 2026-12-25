@@ -170,7 +170,7 @@ export default function PlaygroundView({
             }`}
           >
             {isHardIsolated ? <ShieldCheck className="w-3.5 h-3.5" /> : <ShieldAlert className="w-3.5 h-3.5" />}
-            {isHardIsolated ? `Isolated (${health?.sandbox_mode})` : 'Local Restricted Subprocess'}
+            {isHardIsolated ? `Isolated (${health?.sandbox_mode})` : 'Trusted Dev Only (Not Isolated)'}
           </span>
         </div>
 

@@ -37,6 +37,10 @@ export default function InterviewView({ onRefreshDashboard }) {
   const [loading, setLoading] = useState(false)
   const [evaluating, setEvaluating] = useState(false)
   const [error, setError] = useState('')
+  const [startAiUnavailable, setStartAiUnavailable] = useState(false)
+  const [startAiError, setStartAiError] = useState('')
+  const [evalAiUnavailable, setEvalAiUnavailable] = useState(false)
+  const [evalAiError, setEvalAiError] = useState('')
   const [seconds, setSeconds] = useState(0)
 
   const loadHistory = () => {
@@ -60,9 +64,15 @@ export default function InterviewView({ onRefreshDashboard }) {
     setAnswer('')
     setShowHint(false)
     setSeconds(0)
+    setStartAiUnavailable(false)
+    setStartAiError('')
+    setEvalAiUnavailable(false)
+    setEvalAiError('')
     try {
       const res = await api.interview.start({ topic, difficulty })
       setSession(res.session)
+      setStartAiUnavailable(!!res.ai_unavailable)
+      setStartAiError(res.ai_error || '')
     } catch (err) {
       setError(err?.message || 'Sign in to start a mock interview session.')
     } finally {
@@ -77,6 +87,8 @@ export default function InterviewView({ onRefreshDashboard }) {
     try {
       const res = await api.interview.evaluate({ session_id: session.id, answer })
       setEvaluation(res)
+      setEvalAiUnavailable(!!res.ai_unavailable)
+      setEvalAiError(res.ai_error || '')
       loadHistory()
       onRefreshDashboard?.()
     } catch (err) {
@@ -160,6 +172,15 @@ export default function InterviewView({ onRefreshDashboard }) {
                 <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">
                   {session.difficulty}
                 </span>
+                {startAiUnavailable && (
+                  <span
+                    title={startAiError || 'Live AI model was unavailable; showing curated interview question.'}
+                    className="inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full bg-rose-500/15 border border-rose-500/35 text-rose-200 font-medium"
+                  >
+                    <AlertTriangle className="w-3 h-3" />
+                    AI unavailable
+                  </span>
+                )}
               </div>
               <span className="inline-flex items-center gap-1.5 text-xs font-mono text-slate-400">
                 <Clock className="w-3.5 h-3.5" /> {fmtTime(seconds)}
@@ -218,7 +239,18 @@ export default function InterviewView({ onRefreshDashboard }) {
               <div className="pt-3 border-t border-slate-800 space-y-3">
                 <div className="flex items-center justify-between p-4 rounded-xl bg-slate-900 border border-slate-700">
                   <div>
-                    <p className="text-xs text-slate-400 uppercase tracking-wider">Evaluation Verdict</p>
+                    <div className="flex items-center gap-2">
+                      <p className="text-xs text-slate-400 uppercase tracking-wider">Evaluation Verdict</p>
+                      {evalAiUnavailable && (
+                        <span
+                          title={evalAiError || 'Live AI model was unavailable; graded with offline rubric fallback.'}
+                          className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-rose-500/15 border border-rose-500/35 text-rose-200 font-medium"
+                        >
+                          <AlertTriangle className="w-3 h-3" />
+                          AI unavailable
+                        </span>
+                      )}
+                    </div>
                     <p className="text-lg font-bold text-white mt-0.5">{evaluation.verdict}</p>
                   </div>
                   <div className="text-right">

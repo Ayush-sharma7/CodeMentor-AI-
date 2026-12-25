@@ -348,7 +348,7 @@ class FinalSecurityAuditTest(unittest.TestCase):
         try:
             gen = self.client.post("/api/quiz/generate", json={"topic": "Arrays", "difficulty": "Beginner", "count": 3}).json()
             tok = gen["quiz_token"]
-            self.assertTrue(tok.startswith("cmq1."))
+            self.assertTrue(tok.startswith("cmq2."))
 
             # Base64-decoding every token segment must NOT expose answers or explanations
             for part in tok.split(".")[1:]:

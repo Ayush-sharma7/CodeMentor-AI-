@@ -15,16 +15,16 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .ai_engine import AIMentorEngine
-from .ai_guards import user_quota
+from .ai_guards import QuotaStoreError, user_quota
 from .analyzer import analyze_code
 from .auth import (
     RevocationStoreError,
     configure_revocation_store,
+    consume_quiz_once,
     create_quiz_token,
     create_token,
     invalidate_user_sessions,
-    is_quiz_submitted,
-    mark_quiz_submitted,
+    release_quiz_consumption,
     revoke_token,
     validate_password_policy,
     verify_quiz_token,
@@ -112,9 +112,10 @@ else:
     db = LocalDatabase()
     ACTIVE_DB_PROVIDER = "sqlite"
 
-# Wire persistent shared session revocation and rate-limit stores across instances
+# Wire persistent shared session revocation, rate-limit, and AI quota stores across instances
 configure_revocation_store(db)
 configure_rate_limit_store(db)
+user_quota.configure_store(db)
 
 rag = LocalRAGEngine(KNOWLEDGE_BASE_DIR, writable_dir=WRITABLE_KB_DIR)
 recommender = ProblemRecommender()
@@ -175,7 +176,7 @@ class FeedbackRequest(BaseModel):
     message: str = Field(..., min_length=3, max_length=2000)
 
 
-# Encrypted quiz_token (cmq1.*) is the stateless source of truth for generated quizzes
+# Encrypted AES-256-GCM quiz_token (cmq2.*) is the stateless source of truth for generated quizzes
 _GENERATED_QUIZ_CACHE: Dict[str, Dict[str, Any]] = {}
 
 
@@ -534,7 +535,7 @@ def health_diagnostics(
         "db_healthy": db_healthy,
         "db_seed_ok": bool(seed_status.get("ok", True)),
         "db_seed_error": seed_status.get("error"),
-        "db_table_count": 12,
+        "db_table_count": 13,
         "missing_tables": last_health.get("missing_tables", []),
         "missing_rpcs": last_health.get("missing_rpcs", []),
         "supabase_configured": SUPABASE_CONFIGURED,
@@ -578,6 +579,27 @@ def get_dashboard(authorization: Optional[str] = Header(default=None)) -> Dict[s
     return summary
 
 
+def _check_ai_quota_or_raise(request: Request, user_id: Optional[str]) -> str:
+    subject = _quota_subject(request, user_id)
+    try:
+        ok, quota_msg = user_quota.check(subject)
+    except QuotaStoreError as exc:
+        metrics.record_db_error()
+        raise HTTPException(status_code=503, detail="AI quota store temporarily unavailable.") from exc
+    if not ok:
+        metrics.record_ai_quota_block()
+        raise HTTPException(status_code=429, detail=quota_msg)
+    return subject
+
+
+def _record_ai_quota_safe(subject: str, tokens: int) -> None:
+    try:
+        user_quota.record(subject, tokens)
+    except QuotaStoreError as exc:
+        metrics.record_db_error()
+        _logging.getLogger("codementor.ai").warning("Failed to persist AI quota usage: %s", exc)
+
+
 # ── AI Coding Assistant (Explain / Debug / Optimize / Generate / TestCases) ─
 @app.post("/api/assistant")
 def run_assistant(
@@ -586,11 +608,7 @@ def run_assistant(
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     user_id = _get_auth_user_id_or_none(authorization)
-    subject = _quota_subject(request, user_id)
-    ok, quota_msg = user_quota.check(subject)
-    if not ok:
-        metrics.record_ai_quota_block()
-        raise HTTPException(status_code=429, detail=quota_msg)
+    subject = _check_ai_quota_or_raise(request, user_id)
     _t0 = _time.perf_counter()
     result = ai_engine.run(
         mode=req.mode,
@@ -602,7 +620,7 @@ def run_assistant(
     )
     _ms = round((_time.perf_counter() - _t0) * 1000, 1)
     _tok = result.get("usage", {}).get("total_tokens", 0)
-    user_quota.record(subject, _tok)
+    _record_ai_quota_safe(subject, _tok)
     metrics.record_ai(_ms, _tok, cache_hit=bool(result.get("cache_hit")))
     if user_id:
         try:
@@ -637,11 +655,7 @@ def stream_assistant(
     authorization: Optional[str] = Header(default=None),
 ) -> StreamingResponse:
     user_id = _get_auth_user_id_or_none(authorization)
-    subject = _quota_subject(request, user_id)
-    ok, quota_msg = user_quota.check(subject)
-    if not ok:
-        metrics.record_ai_quota_block()
-        raise HTTPException(status_code=429, detail=quota_msg)
+    subject = _check_ai_quota_or_raise(request, user_id)
 
     async def event_gen():
         _t0 = _time.perf_counter()
@@ -696,7 +710,7 @@ def stream_assistant(
         if final_result:
             _ms = round((_time.perf_counter() - _t0) * 1000, 1)
             _tok = final_result.get("usage", {}).get("total_tokens", 0)
-            user_quota.record(subject, _tok)
+            _record_ai_quota_safe(subject, _tok)
             metrics.record_ai(_ms, _tok, cache_hit=bool(final_result.get("cache_hit")))
 
     return StreamingResponse(event_gen(), media_type="text/event-stream")
@@ -714,11 +728,7 @@ def follow_up_chat(
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     user_id = _get_auth_user_id_or_none(authorization)
-    subject = _quota_subject(request, user_id)
-    ok, quota_msg = user_quota.check(subject)
-    if not ok:
-        metrics.record_ai_quota_block()
-        raise HTTPException(status_code=429, detail=quota_msg)
+    subject = _check_ai_quota_or_raise(request, user_id)
     _t0 = _time.perf_counter()
     res = ai_engine.chat(
         question=req.question,
@@ -726,8 +736,9 @@ def follow_up_chat(
         language=req.language,
         history=req.history,
     )
-    user_quota.record(subject, 120)
-    metrics.record_ai(round((_time.perf_counter() - _t0) * 1000, 1), 120, cache_hit=False)
+    _tok = res.get("usage", {}).get("total_tokens", 0)
+    _record_ai_quota_safe(subject, _tok)
+    metrics.record_ai(round((_time.perf_counter() - _t0) * 1000, 1), _tok, cache_hit=False)
     return res
 
 
@@ -1012,14 +1023,34 @@ def get_quiz(difficulty: str = Query("Beginner", pattern="^(Beginner|Intermediat
 
 
 @app.post("/api/quiz/generate")
-def generate_quiz(req: QuizGenerateRequest) -> Dict[str, Any]:
-    raw_qs = ai_engine.generate_quiz(topic=req.topic, difficulty=req.difficulty, count=req.count)
+def generate_quiz(
+    req: QuizGenerateRequest,
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    user_id = _get_auth_user_id_or_none(authorization)
+    subject = _check_ai_quota_or_raise(request, user_id)
+    _t0 = _time.perf_counter()
+    gen = ai_engine.generate_quiz_with_meta(topic=req.topic, difficulty=req.difficulty, count=req.count)
+    raw_qs = gen["questions"]
+    _tok = gen.get("usage", {}).get("total_tokens", 0)
+    _record_ai_quota_safe(subject, _tok)
+    metrics.record_ai(round((_time.perf_counter() - _t0) * 1000, 1), _tok, cache_hit=False)
     safe_qs = [
         {"id": str(q["id"]), "topic": q["topic"], "question": q["question"], "options": q["options"]}
         for q in raw_qs
     ]
     quiz_token = create_quiz_token(raw_qs)
-    return {"topic": req.topic, "difficulty": req.difficulty, "questions": safe_qs, "quiz_token": quiz_token}
+    return {
+        "topic": req.topic,
+        "difficulty": req.difficulty,
+        "questions": safe_qs,
+        "quiz_token": quiz_token,
+        "provider": gen.get("provider", "demo"),
+        "ai_unavailable": bool(gen.get("ai_unavailable", False)),
+        "ai_error": gen.get("ai_error"),
+        "usage": gen.get("usage"),
+    }
 
 
 @app.post("/api/quiz/submit")
@@ -1037,14 +1068,6 @@ def submit_quiz(
     quiz_id = sealed["quiz_id"]
     quiz_exp = sealed["exp"]
     issued_map: Dict[str, Dict[str, Any]] = {str(q["id"]): q for q in sealed["questions"]}
-
-    # Enforce one submission per issued quiz across instances
-    try:
-        if is_quiz_submitted(quiz_id):
-            raise HTTPException(status_code=409, detail="This quiz has already been submitted.")
-    except RevocationStoreError as exc:
-        metrics.record_db_error()
-        raise HTTPException(status_code=503, detail="Quiz submission store temporarily unavailable.") from exc
 
     # Reject empty, duplicate, or out-of-quiz question IDs (prevents score spoofing)
     if not req.answers:
@@ -1079,28 +1102,40 @@ def submit_quiz(
             }
         )
 
-    # Mark quiz consumed BEFORE saving result (prevents race/double-submit)
+    # Atomically claim quiz_id via plain INSERT on unique key (409 on conflict)
     try:
-        mark_quiz_submitted(quiz_id, user_id, quiz_exp)
+        claimed = consume_quiz_once(quiz_id, user_id, quiz_exp)
     except RevocationStoreError as exc:
         metrics.record_db_error()
         raise HTTPException(status_code=503, detail="Could not record quiz submission lock.") from exc
+    if not claimed:
+        raise HTTPException(status_code=409, detail="This quiz has already been submitted.")
 
-    saved = db.record_quiz_result(
-        topic=req.topic if req.topic != "Mixed" else (next(iter(topics_seen)) if len(topics_seen) == 1 else "Mixed"),
-        difficulty=req.difficulty,
-        score=correct_count,
-        total_questions=len(issued_map),
-        answers=graded,
-        user_id=user_id,
-    )
-    if len(topics_seen) > 1:
-        topic_stats: Dict[str, List[int]] = {}
-        for g in graded:
-            topic_stats.setdefault(g["topic"], []).append(1 if g["is_correct"] else 0)
-        for t_name, hits in topic_stats.items():
-            t_acc = (sum(hits) / len(hits)) * 100.0
-            db.update_topic_quiz_accuracy(t_name, t_acc, user_id=user_id)
+    # Release the claim if saving results fails so the user can retry cleanly
+    try:
+        saved = db.record_quiz_result(
+            topic=req.topic if req.topic != "Mixed" else (next(iter(topics_seen)) if len(topics_seen) == 1 else "Mixed"),
+            difficulty=req.difficulty,
+            score=correct_count,
+            total_questions=len(issued_map),
+            answers=graded,
+            user_id=user_id,
+        )
+        if len(topics_seen) > 1:
+            topic_stats: Dict[str, List[int]] = {}
+            for g in graded:
+                topic_stats.setdefault(g["topic"], []).append(1 if g["is_correct"] else 0)
+            for t_name, hits in topic_stats.items():
+                t_acc = (sum(hits) / len(hits)) * 100.0
+                db.update_topic_quiz_accuracy(t_name, t_acc, user_id=user_id)
+    except Exception:
+        metrics.record_db_error()
+        try:
+            release_quiz_consumption(quiz_id)
+        except Exception as rel_exc:
+            _logging.getLogger("codementor.db").error("Failed to release quiz lock %s: %s", quiz_id, rel_exc)
+        raise
+
     return {**saved, "difficulty": req.difficulty, "results": graded}
 
 
@@ -1108,14 +1143,20 @@ def submit_quiz(
 @app.post("/api/interview/start")
 def start_interview(
     req: InterviewStartRequest,
+    request: Request,
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     user_id = _require_user_id(authorization)
+    subject = _check_ai_quota_or_raise(request, user_id)
+    _t0 = _time.perf_counter()
     recent = db.get_interview_history(limit=10, user_id=user_id)
     exclude = [h.get("question", "") for h in recent if h.get("topic") == req.topic]
     picked = ai_engine.pick_interview_question(
         topic=req.topic, difficulty=req.difficulty, exclude_questions=exclude
     )
+    _tok = picked.get("usage", {}).get("total_tokens", 0)
+    _record_ai_quota_safe(subject, _tok)
+    metrics.record_ai(round((_time.perf_counter() - _t0) * 1000, 1), _tok, cache_hit=False)
     session = db.create_interview_session(
         user_id=user_id,
         topic=picked["topic"],
@@ -1123,15 +1164,24 @@ def start_interview(
         question=picked["question"],
         hint=picked.get("hint", ""),
     )
-    return {"session": session}
+    return {
+        "session": session,
+        "provider": picked.get("provider", "demo"),
+        "ai_unavailable": bool(picked.get("ai_unavailable", False)),
+        "ai_error": picked.get("ai_error"),
+        "usage": picked.get("usage"),
+    }
 
 
 @app.post("/api/interview/evaluate")
 def evaluate_interview(
     req: InterviewEvaluateRequest,
+    request: Request,
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     user_id = _require_user_id(authorization)
+    subject = _check_ai_quota_or_raise(request, user_id)
+    _t0 = _time.perf_counter()
     # Find session to get topic/difficulty/question
     history = db.get_interview_history(limit=50, user_id=user_id)
     target = next((h for h in history if h["id"] == req.session_id), None)
@@ -1143,6 +1193,9 @@ def evaluate_interview(
         question=target["question"],
         user_answer=req.answer,
     )
+    _tok = ev.get("usage", {}).get("total_tokens", 0)
+    _record_ai_quota_safe(subject, _tok)
+    metrics.record_ai(round((_time.perf_counter() - _t0) * 1000, 1), _tok, cache_hit=False)
     saved = db.save_interview_evaluation(
         session_id=req.session_id,
         user_id=user_id,
@@ -1151,7 +1204,13 @@ def evaluate_interview(
         verdict=ev["verdict"],
         feedback=ev,
     )
-    return saved
+    return {
+        **saved,
+        "provider": ev.get("provider", "demo"),
+        "ai_unavailable": bool(ev.get("ai_unavailable", False)),
+        "ai_error": ev.get("ai_error"),
+        "usage": ev.get("usage"),
+    }
 
 
 @app.get("/api/interview/history")

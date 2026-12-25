@@ -299,8 +299,9 @@ def get_sandbox_info() -> Dict[str, Any]:
         "reachable": True,
         "is_hard_isolated": False,
         "isolation_note": (
-            "Running in AST-guarded restricted subprocess (timeout-bounded, dangerous imports blocked). "
-            "NOT a hard OS security boundary. Set SANDBOX_MODE=docker or REMOTE_SANDBOX_URL for full isolation."
+            "Trusted local development only — NOT a security boundary. "
+            "AST checks are bypassable (e.g. collections._sys.modules['os']) and must never run untrusted public code. "
+            "Set SANDBOX_MODE=docker or REMOTE_SANDBOX_URL for hard isolation."
         ),
     }
 
@@ -318,7 +319,12 @@ def _format_error_summary(stderr: str) -> str:
 
 
 def _validate_safe_python(code: str, allow_input: bool = False) -> str | None:
-    """Best-effort AST guard for local-restricted mode (never treated as a hard security boundary)."""
+    """Best-effort lint/guardrail for trusted local development ONLY.
+
+    WARNING: Never treat this AST blocklist as a security boundary. Indirect module
+    references (e.g., ``collections._sys.modules['os']``) trivially bypass AST
+    import checks. Real isolation requires Docker or a hardened remote sandbox.
+    """
     try:
         tree = ast.parse(code)
     except SyntaxError:
@@ -586,7 +592,7 @@ def _run_subprocess(script_path: Path, stdin_data: str = "") -> Dict[str, Any]:
 
 def _check_isolation_gate() -> Dict[str, Any] | None:
     info = get_sandbox_info()
-    if REQUIRE_ISOLATED_SANDBOX and not info["is_hard_isolated"]:
+    if (REQUIRE_ISOLATED_SANDBOX or IS_PRODUCTION) and not info["is_hard_isolated"]:
         return {
             "status": "Error",
             "stdout": "",

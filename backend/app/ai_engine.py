@@ -603,6 +603,8 @@ class AIMentorEngine:
         provider = "demo"
         reply = ""
         ai_unavailable = False
+        ai_error = None
+        real_usage = None
 
         if self.use_gemini:
             ctx = "\n\n".join(f"[{s['source']} - {s['title']}]\n{s['content']}" for s in rag_sources)
@@ -617,12 +619,13 @@ class AIMentorEngine:
                 f"{fence_untrusted('conversation_history', hist_text)}\n"
                 f"{fence_untrusted('student_question', question)}\n"
             )
-            raw, _ = self._call_gemini(prompt)
+            raw, real_usage = self._call_gemini(prompt)
             if raw:
                 provider = "gemini"
                 reply = raw.strip()
             else:
                 ai_unavailable = True
+                ai_error = f"Live Gemini model ({GEMINI_MODEL}) was unavailable; showing offline Socratic fallback."
 
         if not reply:
             q_low = question.lower()
@@ -660,16 +663,38 @@ class AIMentorEngine:
                     "(3) Trace one loop iteration by hand and compare with what you expected."
                 )
 
+        if real_usage and provider == "gemini":
+            usage = real_usage
+        else:
+            p_tok = max(1, (len(question) + len(code[:2000])) // 4)
+            c_tok = max(1, len(reply) // 4)
+            usage = {
+                "prompt_tokens": p_tok,
+                "completion_tokens": c_tok,
+                "total_tokens": p_tok + c_tok,
+                "estimated": True,
+            }
+
         return {
             "reply": reply,
             "provider": provider,
             "ai_unavailable": ai_unavailable,
+            "ai_error": ai_error,
+            "usage": usage,
             "rag_sources": rag_sources,
         }
 
-    def generate_quiz(self, topic: str = "Mixed", difficulty: str = "Beginner", count: int = 5) -> List[Dict[str, Any]]:
-        """Generate topic- & difficulty-aware MCQs (Gemini when configured, expanded bank fallback)."""
+    def generate_quiz_with_meta(
+        self,
+        topic: str = "Mixed",
+        difficulty: str = "Beginner",
+        count: int = 5,
+    ) -> Dict[str, Any]:
+        """Generate topic- & difficulty-aware MCQs along with real usage and fallback status."""
         count = max(1, min(10, int(count)))
+        ai_unavailable = False
+        ai_error = None
+        real_usage = None
         if self.use_gemini and not detect_prompt_injection(topic):
             rag_ctx = "\n".join(r["content"][:300] for r in self.rag.retrieve(f"{topic} python", top_k=2))
             prompt = (
@@ -680,7 +705,7 @@ class AIMentorEngine:
                 "Return JSON array ONLY. Each item must have keys: "
                 '{"id": "ai-q1", "topic": "...", "question": "...", "options": ["A", "B", "C", "D"], "answer_index": 0, "explanation": "..."}'
             )
-            raw, _ = self._call_gemini(prompt)
+            raw, real_usage = self._call_gemini(prompt)
             if raw:
                 cleaned = re.sub(r"^```(?:json)?|```$", "", raw.strip()).strip()
                 try:
@@ -696,9 +721,24 @@ class AIMentorEngine:
                             and isinstance(q.get("explanation"), str)
                         ]
                         if valid:
-                            return valid[:count]
+                            qs = valid[:count]
+                            usage = real_usage or {
+                                "prompt_tokens": max(1, len(prompt) // 4),
+                                "completion_tokens": max(1, len(raw) // 4),
+                                "total_tokens": max(2, (len(prompt) + len(raw)) // 4),
+                                "estimated": True,
+                            }
+                            return {
+                                "questions": qs,
+                                "provider": "gemini",
+                                "ai_unavailable": False,
+                                "ai_error": None,
+                                "usage": usage,
+                            }
                 except Exception as exc:
                     logger.warning("Invalid quiz JSON from Gemini: %s", exc)
+            ai_unavailable = True
+            ai_error = f"Live Gemini model ({GEMINI_MODEL}) was unavailable or returned invalid quiz JSON; using curated quiz bank."
 
         # Deterministic smart pool combining difficulty bank + extra 11-topic bank
         pool: List[Dict[str, Any]] = []
@@ -726,7 +766,17 @@ class AIMentorEngine:
             unique.append(q)
             if len(unique) >= count:
                 break
-        return unique
+        return {
+            "questions": unique,
+            "provider": "demo",
+            "ai_unavailable": ai_unavailable,
+            "ai_error": ai_error,
+            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "estimated": True},
+        }
+
+    def generate_quiz(self, topic: str = "Mixed", difficulty: str = "Beginner", count: int = 5) -> List[Dict[str, Any]]:
+        """Backwards-compatible helper returning only the list of questions."""
+        return self.generate_quiz_with_meta(topic=topic, difficulty=difficulty, count=count)["questions"]
 
     def pick_interview_question(
         self,
@@ -740,6 +790,8 @@ class AIMentorEngine:
         matched = [q for q in bank if q["difficulty"] == difficulty] or bank
         fresh = [q for q in matched if q["question"].strip() not in excluded] or matched
         base = fresh[0]
+        ai_unavailable = False
+        ai_error = None
         if self.use_gemini and not detect_prompt_injection(topic):
             prompt = (
                 f"Generate 1 concise Python/DSA technical interview question at '{difficulty}' level. "
@@ -747,11 +799,17 @@ class AIMentorEngine:
                 f"{fence_untrusted('topic', topic)}\n"
                 'Return JSON ONLY: {"question": "...", "hint": "...", "key_points": ["kw1","kw2","kw3","kw4"], "sample_solution": "..."}'
             )
-            raw, _ = self._call_gemini(prompt)
+            raw, real_usage = self._call_gemini(prompt)
             if raw:
                 parsed = self._extract_json(raw)
                 if parsed and isinstance(parsed.get("question"), str) and parsed["question"].strip():
                     kps = parsed.get("key_points")
+                    usage = real_usage or {
+                        "prompt_tokens": max(1, len(prompt) // 4),
+                        "completion_tokens": max(1, len(raw) // 4),
+                        "total_tokens": max(2, (len(prompt) + len(raw)) // 4),
+                        "estimated": True,
+                    }
                     return {
                         "topic": topic,
                         "difficulty": difficulty,
@@ -759,8 +817,22 @@ class AIMentorEngine:
                         "hint": str(parsed.get("hint", base["hint"])),
                         "key_points": [str(k) for k in kps] if isinstance(kps, list) and kps else base["key_points"],
                         "sample_solution": str(parsed.get("sample_solution", base["sample_solution"])),
+                        "provider": "gemini",
+                        "ai_unavailable": False,
+                        "ai_error": None,
+                        "usage": usage,
                     }
-        return {"topic": topic, "difficulty": difficulty, **base}
+            ai_unavailable = True
+            ai_error = f"Live Gemini model ({GEMINI_MODEL}) was unavailable; selected question from curated bank."
+        return {
+            "topic": topic,
+            "difficulty": difficulty,
+            **base,
+            "provider": "demo",
+            "ai_unavailable": ai_unavailable,
+            "ai_error": ai_error,
+            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "estimated": True},
+        }
 
     def evaluate_interview_answer(
         self,
@@ -780,6 +852,9 @@ class AIMentorEngine:
                 "improvements": ["Write out your approach, data structure choice, and time/space complexity."],
                 "sample_solution": (INTERVIEW_BANK.get(topic) or INTERVIEW_BANK["Arrays"])[0]["sample_solution"],
                 "provider": "demo",
+                "ai_unavailable": False,
+                "ai_error": None,
+                "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "estimated": True},
             }
         if detect_prompt_injection(ans_clean):
             return {
@@ -790,8 +865,13 @@ class AIMentorEngine:
                 "improvements": ["Explain only your technical approach, data structures, edge cases, and Big-O complexity."],
                 "sample_solution": (INTERVIEW_BANK.get(topic) or INTERVIEW_BANK["Arrays"])[0]["sample_solution"],
                 "provider": "security-guard",
+                "ai_unavailable": False,
+                "ai_error": None,
+                "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "estimated": True},
             }
 
+        ai_unavailable = False
+        ai_error = None
         if self.use_gemini:
             prompt = (
                 f"You are a supportive senior Python interviewer evaluating a {difficulty} candidate. "
@@ -802,7 +882,7 @@ class AIMentorEngine:
                 'Return JSON ONLY: {"score": 0-100, "verdict": "Strong|Good|Needs Work", '
                 '"strengths": ["..."], "mistakes": ["..."], "improvements": ["..."], "sample_solution": "..."}'
             )
-            raw, _ = self._call_gemini(prompt)
+            raw, real_usage = self._call_gemini(prompt)
             if raw:
                 parsed = self._extract_json(raw)
                 if parsed and isinstance(parsed.get("score"), (int, float)):
@@ -810,6 +890,12 @@ class AIMentorEngine:
                     verdict = parsed.get("verdict") if parsed.get("verdict") in ("Strong", "Good", "Needs Work") else ("Strong" if score >= 75 else ("Good" if score >= 48 else "Needs Work"))
                     def to_str_list(v):
                         return [str(x).strip()[:300] for x in v if isinstance(x, str) and x.strip()][:5] if isinstance(v, list) else []
+                    usage = real_usage or {
+                        "prompt_tokens": max(1, len(prompt) // 4),
+                        "completion_tokens": max(1, len(raw) // 4),
+                        "total_tokens": max(2, (len(prompt) + len(raw)) // 4),
+                        "estimated": True,
+                    }
                     return {
                         "score": score,
                         "verdict": verdict,
@@ -818,7 +904,12 @@ class AIMentorEngine:
                         "improvements": to_str_list(parsed.get("improvements")),
                         "sample_solution": str(parsed.get("sample_solution", ""))[:2000],
                         "provider": "gemini",
+                        "ai_unavailable": False,
+                        "ai_error": None,
+                        "usage": usage,
                     }
+            ai_unavailable = True
+            ai_error = f"Live Gemini model ({GEMINI_MODEL}) was unavailable; graded with offline rubric fallback."
 
         # Smart word-boundary keyword + structure rubric fallback
         bank = INTERVIEW_BANK.get(topic) or INTERVIEW_BANK["Arrays"]
@@ -858,6 +949,9 @@ class AIMentorEngine:
             "improvements": improvements,
             "sample_solution": ref["sample_solution"],
             "provider": "demo",
+            "ai_unavailable": ai_unavailable,
+            "ai_error": ai_error,
+            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "estimated": True},
         }
 
     def _extract_json(self, raw: str) -> Dict[str, Any] | None:

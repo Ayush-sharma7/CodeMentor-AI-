@@ -258,8 +258,8 @@ revoke all on function public.create_user_with_progress(uuid, text, text, text, 
 grant execute on function public.create_user_with_progress(uuid, text, text, text, text, text[]) to service_role;
 
 -- ============================================================
--- Security & Reliability Tables (10–12) — service_role ONLY
--- Aligned 1:1 with backend/app/db_supabase.py & migrations/005_security_deps_and_rpc.sql
+-- Security & Reliability Tables (10–13) — service_role ONLY
+-- Aligned 1:1 with backend/app/db_supabase.py & migrations/005–006
 -- ============================================================
 
 -- 10. Persistent revoked session JTIs
@@ -366,6 +366,7 @@ declare
   v_now bigint := extract(epoch from now())::bigint;
   v_tok integer;
   v_rl integer;
+  v_ai integer;
 begin
   delete from public.revoked_tokens where expires_at < v_now;
   get diagnostics v_tok = row_count;
@@ -373,12 +374,109 @@ begin
   delete from public.rate_limit_counters where window_start < (v_now - 300);
   get diagnostics v_rl = row_count;
 
-  return jsonb_build_object('revoked_tokens_deleted', v_tok, 'rate_limits_deleted', v_rl);
+  delete from public.ai_daily_usage where usage_date < (current_date - 30);
+  get diagnostics v_ai = row_count;
+
+  return jsonb_build_object(
+    'revoked_tokens_deleted', v_tok,
+    'rate_limits_deleted', v_rl,
+    'ai_daily_usage_deleted', v_ai
+  );
 end;
 $$;
 
 revoke all on function public.cleanup_security_state() from public, anon, authenticated;
 grant execute on function public.cleanup_security_state() to service_role;
+
+-- 13. Persistent cross-instance daily AI usage & token budgets
+create table if not exists public.ai_daily_usage (
+  subject text not null,
+  usage_date date not null,
+  requests integer not null default 0,
+  tokens integer not null default 0,
+  updated_at timestamptz not null default now(),
+  primary key (subject, usage_date)
+);
+
+create index if not exists idx_ai_daily_usage_date on public.ai_daily_usage(usage_date);
+
+alter table public.ai_daily_usage enable row level security;
+revoke all on public.ai_daily_usage from public, anon, authenticated;
+grant all on public.ai_daily_usage to service_role;
+
+create or replace function public.consume_once(
+  p_jti text,
+  p_user_id uuid,
+  p_expires_at bigint
+)
+returns boolean
+language plpgsql
+security invoker
+as $$
+declare
+  v_now bigint := extract(epoch from now())::bigint;
+  v_inserted integer;
+begin
+  delete from public.revoked_tokens where expires_at < v_now;
+
+  insert into public.revoked_tokens (jti, user_id, expires_at)
+  values (p_jti, p_user_id, p_expires_at)
+  on conflict (jti) do nothing;
+
+  get diagnostics v_inserted = row_count;
+  return v_inserted > 0;
+end;
+$$;
+
+revoke all on function public.consume_once(text, uuid, bigint) from public, anon, authenticated;
+grant execute on function public.consume_once(text, uuid, bigint) to service_role;
+
+create or replace function public.release_consumed(
+  p_jti text
+)
+returns boolean
+language plpgsql
+security invoker
+as $$
+declare
+  v_deleted integer;
+begin
+  delete from public.revoked_tokens where jti = p_jti;
+  get diagnostics v_deleted = row_count;
+  return v_deleted > 0;
+end;
+$$;
+
+revoke all on function public.release_consumed(text) from public, anon, authenticated;
+grant execute on function public.release_consumed(text) to service_role;
+
+create or replace function public.record_ai_quota_usage(
+  p_subject text,
+  p_usage_date date,
+  p_add_tokens integer
+)
+returns jsonb
+language plpgsql
+security invoker
+as $$
+declare
+  v_reqs integer;
+  v_tokens integer;
+begin
+  insert into public.ai_daily_usage (subject, usage_date, requests, tokens, updated_at)
+  values (p_subject, p_usage_date, 1, greatest(0, coalesce(p_add_tokens, 0)), now())
+  on conflict (subject, usage_date) do update set
+    requests = public.ai_daily_usage.requests + 1,
+    tokens = public.ai_daily_usage.tokens + greatest(0, coalesce(p_add_tokens, 0)),
+    updated_at = now()
+  returning requests, tokens into v_reqs, v_tokens;
+
+  return jsonb_build_object('requests', v_reqs, 'tokens', v_tokens);
+end;
+$$;
+
+revoke all on function public.record_ai_quota_usage(text, date, integer) from public, anon, authenticated;
+grant execute on function public.record_ai_quota_usage(text, date, integer) to service_role;
 
 create or replace function public.check_security_deps()
 returns jsonb
@@ -396,10 +494,28 @@ declare
     join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'public' and p.proname = 'delete_user_and_invalidate'
   );
+  v_has_consume boolean := exists (
+    select 1 from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.proname = 'consume_once'
+  );
+  v_has_release boolean := exists (
+    select 1 from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.proname = 'release_consumed'
+  );
+  v_has_quota boolean := exists (
+    select 1 from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.proname = 'record_ai_quota_usage'
+  );
 begin
   return jsonb_build_object(
     'increment_rate_limit', v_has_inc,
-    'delete_user_and_invalidate', v_has_del
+    'delete_user_and_invalidate', v_has_del,
+    'consume_once', v_has_consume,
+    'release_consumed', v_has_release,
+    'record_ai_quota_usage', v_has_quota
   );
 end;
 $$;

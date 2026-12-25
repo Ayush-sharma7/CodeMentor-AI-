@@ -186,6 +186,15 @@ class LocalDatabase:
                     window_start INTEGER NOT NULL,
                     hit_count INTEGER NOT NULL DEFAULT 1
                 );
+
+                CREATE TABLE IF NOT EXISTS ai_daily_usage (
+                    subject TEXT NOT NULL,
+                    usage_date TEXT NOT NULL,
+                    requests INTEGER NOT NULL DEFAULT 0,
+                    tokens INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (subject, usage_date)
+                );
                 """
             )
             # Safe migration for existing SQLite databases created before auth fields
@@ -1000,6 +1009,67 @@ class LocalDatabase:
         with self._connect() as conn:
             conn.execute("DELETE FROM revoked_tokens")
             conn.execute("DELETE FROM user_session_versions")
+
+    def consume_once(self, jti: str, user_id: str, expires_at: int) -> bool:
+        """Atomically insert a single-use marker via plain INSERT on PRIMARY KEY.
+
+        Returns True when newly consumed, False if already consumed (conflict).
+        """
+        now = int(datetime.now(timezone.utc).timestamp())
+        with self._connect() as conn:
+            conn.execute("DELETE FROM revoked_tokens WHERE expires_at < ?", (now,))
+            try:
+                conn.execute(
+                    "INSERT INTO revoked_tokens (jti, user_id, expires_at) VALUES (?, ?, ?)",
+                    (jti, user_id, int(expires_at)),
+                )
+                return True
+            except sqlite3.IntegrityError:
+                return False
+
+    def release_consumed(self, jti: str) -> bool:
+        """Release a previously consumed marker (e.g., if saving quiz results failed)."""
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM revoked_tokens WHERE jti = ?", (jti,))
+            return cur.rowcount > 0
+
+    # ── Persistent Cross-Instance Daily AI Quota ─────────────────────────────
+    def get_ai_quota_usage(self, subject: str, usage_date: str) -> tuple[int, int]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT requests, tokens FROM ai_daily_usage WHERE subject = ? AND usage_date = ?",
+                (subject, usage_date),
+            ).fetchone()
+            if not row:
+                return 0, 0
+            return int(row["requests"]), int(row["tokens"])
+
+    def record_ai_quota_usage(self, subject: str, usage_date: str, add_tokens: int) -> tuple[int, int]:
+        now_iso = _now_iso()
+        delta = max(0, int(add_tokens))
+        with self._connect() as conn:
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%d")
+            conn.execute("DELETE FROM ai_daily_usage WHERE usage_date < ?", (cutoff,))
+            conn.execute(
+                """
+                INSERT INTO ai_daily_usage (subject, usage_date, requests, tokens, updated_at)
+                VALUES (?, ?, 1, ?, ?)
+                ON CONFLICT(subject, usage_date) DO UPDATE SET
+                    requests = ai_daily_usage.requests + 1,
+                    tokens = ai_daily_usage.tokens + excluded.tokens,
+                    updated_at = excluded.updated_at
+                """,
+                (subject, usage_date, delta, now_iso),
+            )
+            row = conn.execute(
+                "SELECT requests, tokens FROM ai_daily_usage WHERE subject = ? AND usage_date = ?",
+                (subject, usage_date),
+            ).fetchone()
+            return int(row["requests"]), int(row["tokens"])
+
+    def clear_ai_quota(self) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM ai_daily_usage")
 
     # ── Shared Multi-Instance Rate Limiting ──────────────────────────────────
     def check_and_increment_rate_limit(self, bucket_key: str, limit: int, window_seconds: int = 60) -> bool:

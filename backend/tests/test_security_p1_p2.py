@@ -283,8 +283,15 @@ class SecurityP1P2Test(unittest.TestCase):
             resp = MagicMock()
             resp.status_code = 200
             if url.endswith("/rpc/check_security_deps"):
-                resp.text = '{"increment_rate_limit":true,"delete_user_and_invalidate":true}'
-                resp.json.return_value = {"increment_rate_limit": True, "delete_user_and_invalidate": True}
+                payload = {
+                    "increment_rate_limit": True,
+                    "delete_user_and_invalidate": True,
+                    "consume_once": True,
+                    "release_consumed": True,
+                    "record_ai_quota_usage": True,
+                }
+                resp.text = str(payload)
+                resp.json.return_value = payload
             else:
                 resp.text = "[]"
                 resp.json.return_value = []
@@ -362,7 +369,7 @@ class SecurityP1P2Test(unittest.TestCase):
                 db_supa.SupabaseDatabase(url="https://example.supabase.co", service_key="svc-test", seed_on_init=False)
             self.assertIn("rate_limit_counters", str(ctx.exception))
 
-        # Full schema (12 tables + RPCs) succeeds and uses atomic delete_user_and_invalidate
+        # Full schema (13 tables + RPCs) succeeds and uses atomic delete_user_and_invalidate
         rpc_calls = []
 
         def fake_full(method, url, params=None, json=None, headers=None, timeout=None):
@@ -372,8 +379,15 @@ class SecurityP1P2Test(unittest.TestCase):
             resp = MagicMock()
             resp.status_code = 200
             if table == "rpc/check_security_deps":
-                resp.text = '{"increment_rate_limit":true,"delete_user_and_invalidate":true}'
-                resp.json.return_value = {"increment_rate_limit": True, "delete_user_and_invalidate": True}
+                payload = {
+                    "increment_rate_limit": True,
+                    "delete_user_and_invalidate": True,
+                    "consume_once": True,
+                    "release_consumed": True,
+                    "record_ai_quota_usage": True,
+                }
+                resp.text = str(payload)
+                resp.json.return_value = payload
             elif table == "problems":
                 resp.text = '[{"id":"two-sum"}]'
                 resp.json.return_value = [{"id": "two-sum"}]
@@ -384,7 +398,7 @@ class SecurityP1P2Test(unittest.TestCase):
 
         with patch.object(db_supa.requests, "request", side_effect=fake_full):
             sdb = db_supa.SupabaseDatabase(url="https://example.supabase.co", service_key="svc-test", seed_on_init=False)
-            self.assertEqual(sdb.last_health["checked_tables"], 12)
+            self.assertEqual(sdb.last_health["checked_tables"], 13)
             self.assertTrue(sdb.seed_status["ok"])
             sdb.delete_user("user-uuid-1")
             self.assertIn("rpc/delete_user_and_invalidate", rpc_calls)

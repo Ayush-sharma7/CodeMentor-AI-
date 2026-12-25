@@ -230,7 +230,15 @@ export default function AssistantView({
         language: 'python',
         history: nextHistory,
       })
-      setChatMessages([...nextHistory, { role: 'assistant', content: res.reply }])
+      setChatMessages([
+        ...nextHistory,
+        {
+          role: 'assistant',
+          content: res.reply,
+          ai_unavailable: !!res.ai_unavailable,
+          ai_error: res.ai_error || '',
+        },
+      ])
     } catch (err) {
       setChatMessages([...nextHistory, { role: 'assistant', content: `Error: ${err.message}` }])
     } finally {
@@ -834,6 +842,17 @@ export default function AssistantView({
                             : 'bg-slate-900 border border-slate-800 text-slate-200 mr-4'
                         }`}
                       >
+                        {m.role === 'assistant' && m.ai_unavailable && (
+                          <div className="mb-1.5">
+                            <span
+                              title={m.ai_error || 'Live AI model was unavailable; showing offline fallback.'}
+                              className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-rose-500/15 border border-rose-500/35 text-rose-200 font-medium"
+                            >
+                              <AlertTriangle className="w-3 h-3" />
+                              AI unavailable
+                            </span>
+                          </div>
+                        )}
                         {m.content.replace(/\*\*/g, '')}
                       </div>
                     ))}

@@ -213,7 +213,7 @@ class CriticalBugfixesTest(unittest.TestCase):
             self.assertEqual(diag.status_code, 200)
             dd = diag.json()
             self.assertTrue(dd["db_healthy"])
-            self.assertEqual(dd["db_table_count"], 12)
+            self.assertEqual(dd["db_table_count"], 13)
             self.assertIn("auth_secret_configured", dd)
 
     # ── 8. REQUIRE_PERSISTENT_DB fails closed on startup ────────────────────

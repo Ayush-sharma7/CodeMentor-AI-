@@ -13,7 +13,12 @@ from .config import (
     AI_DAILY_TOKEN_QUOTA,
     GEMINI_LITE_MODEL,
     GEMINI_MODEL,
+    IS_PRODUCTION,
 )
+
+
+class QuotaStoreError(RuntimeError):
+    """Raised when the persistent AI quota store is unavailable."""
 
 # Patterns indicative of prompt-injection attempts inside untrusted student inputs
 _INJECTION_PATTERNS = (
@@ -81,7 +86,11 @@ class SafeResponseCache:
 
 
 class UserAIQuota:
-    """Bounded per-user daily request and token budget guard."""
+    """Persistent cross-instance per-user daily request and token budget guard.
+
+    Uses the attached DB store (SQLite locally / Supabase in production) so quotas
+    survive restarts and hold across serverless instances.
+    """
 
     MAX_TRACKED_USERS = 10000
 
@@ -92,8 +101,12 @@ class UserAIQuota:
     ) -> None:
         self.max_requests = max_requests
         self.max_tokens = max_tokens
+        self._store: Any = None
         self._lock = threading.Lock()
-        self._usage: OrderedDict[str, Tuple[str, int, int]] = OrderedDict()  # user_id -> (day, reqs, tokens)
+        self._usage: OrderedDict[str, Tuple[str, int, int]] = OrderedDict()  # non-prod test fallback only
+
+    def configure_store(self, store: Any) -> None:
+        self._store = store
 
     def _today(self) -> str:
         return time.strftime("%Y-%m-%d", time.gmtime())
@@ -109,29 +122,49 @@ class UserAIQuota:
 
     def check(self, user_id: str) -> Tuple[bool, str]:
         today = self._today()
-        with self._lock:
-            day, reqs, tokens = self._usage.get(user_id, (today, 0, 0))
-            if day != today:
-                return True, ""
-            if reqs >= self.max_requests:
-                return False, f"Daily AI request quota reached ({self.max_requests}/day)."
-            if tokens >= self.max_tokens:
-                return False, f"Daily AI token budget reached ({self.max_tokens} tokens/day)."
-            return True, ""
+        if self._store is not None and hasattr(self._store, "get_ai_quota_usage"):
+            try:
+                reqs, tokens = self._store.get_ai_quota_usage(user_id, today)
+            except Exception as exc:
+                raise QuotaStoreError(f"Persistent AI quota check failed: {exc}") from exc
+        elif IS_PRODUCTION:
+            raise QuotaStoreError("Persistent AI quota store is not configured in production.")
+        else:
+            with self._lock:
+                day, reqs, tokens = self._usage.get(user_id, (today, 0, 0))
+                if day != today:
+                    return True, ""
+
+        if reqs >= self.max_requests:
+            return False, f"Daily AI request quota reached ({self.max_requests}/day)."
+        if tokens >= self.max_tokens:
+            return False, f"Daily AI token budget reached ({self.max_tokens} tokens/day)."
+        return True, ""
 
     def record(self, user_id: str, tokens: int) -> None:
         today = self._today()
+        delta = max(0, int(tokens))
+        if self._store is not None and hasattr(self._store, "record_ai_quota_usage"):
+            try:
+                self._store.record_ai_quota_usage(user_id, today, delta)
+                return
+            except Exception as exc:
+                raise QuotaStoreError(f"Persistent AI quota write failed: {exc}") from exc
+        elif IS_PRODUCTION:
+            raise QuotaStoreError("Persistent AI quota store is not configured in production.")
         with self._lock:
             self._prune_unlocked(today)
             day, reqs, tok = self._usage.get(user_id, (today, 0, 0))
             if day != today:
                 reqs, tok = 0, 0
-            self._usage[user_id] = (today, reqs + 1, tok + max(0, int(tokens)))
+            self._usage[user_id] = (today, reqs + 1, tok + delta)
             self._usage.move_to_end(user_id)
 
     def reset(self) -> None:
         with self._lock:
             self._usage.clear()
+        if self._store is not None and hasattr(self._store, "clear_ai_quota"):
+            self._store.clear_ai_quota()
 
 
 response_cache = SafeResponseCache()

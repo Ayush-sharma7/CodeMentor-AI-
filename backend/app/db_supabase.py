@@ -39,6 +39,7 @@ SECURITY_TABLES = (
     ("revoked_tokens", "jti"),
     ("user_session_versions", "user_id"),
     ("rate_limit_counters", "bucket_key"),
+    ("ai_daily_usage", "subject"),
 )
 
 
@@ -99,7 +100,13 @@ class SupabaseDatabase:
         try:
             deps = self._req("POST", "rpc/check_security_deps", json_body={})
             if isinstance(deps, dict):
-                for rpc_name in ("increment_rate_limit", "delete_user_and_invalidate"):
+                for rpc_name in (
+                    "increment_rate_limit",
+                    "delete_user_and_invalidate",
+                    "consume_once",
+                    "release_consumed",
+                    "record_ai_quota_usage",
+                ):
                     if not deps.get(rpc_name):
                         missing_rpcs.append(rpc_name)
         except Exception:
@@ -612,6 +619,57 @@ class SupabaseDatabase:
             params={"user_id": f"eq.{_to_uuid(user_id)}", "select": "invalid_before", "limit": 1},
         ) or []
         return int(rows[0]["invalid_before"]) if rows else None
+
+    def consume_once(self, jti: str, user_id: str, expires_at: int) -> bool:
+        """Atomically consume a single-use marker via Postgres INSERT ON CONFLICT DO NOTHING RPC."""
+        res = self._req(
+            "POST",
+            "rpc/consume_once",
+            json_body={
+                "p_jti": jti,
+                "p_user_id": _to_uuid(user_id) if user_id else None,
+                "p_expires_at": int(expires_at),
+            },
+        )
+        return bool(res)
+
+    def release_consumed(self, jti: str) -> bool:
+        """Release a consumed marker when downstream persistence fails so the user can retry."""
+        res = self._req("POST", "rpc/release_consumed", json_body={"p_jti": jti})
+        return bool(res)
+
+    # ── Persistent Cross-Instance Daily AI Quota ─────────────────────────────
+    def get_ai_quota_usage(self, subject: str, usage_date: str) -> tuple[int, int]:
+        rows = self._req(
+            "GET",
+            "ai_daily_usage",
+            params={
+                "subject": f"eq.{subject}",
+                "usage_date": f"eq.{usage_date}",
+                "select": "requests,tokens",
+                "limit": 1,
+            },
+        ) or []
+        if not rows:
+            return 0, 0
+        return int(rows[0]["requests"]), int(rows[0]["tokens"])
+
+    def record_ai_quota_usage(self, subject: str, usage_date: str, add_tokens: int) -> tuple[int, int]:
+        res = self._req(
+            "POST",
+            "rpc/record_ai_quota_usage",
+            json_body={
+                "p_subject": subject,
+                "p_usage_date": usage_date,
+                "p_add_tokens": max(0, int(add_tokens)),
+            },
+        )
+        if isinstance(res, dict):
+            return int(res.get("requests", 0)), int(res.get("tokens", 0))
+        return 0, 0
+
+    def clear_ai_quota(self) -> None:
+        self._req("DELETE", "ai_daily_usage", params={"subject": "neq.__never__"}, prefer="return=minimal")
 
     # ── Shared Multi-Instance Rate Limiting ──────────────────────────────────
     def check_and_increment_rate_limit(self, bucket_key: str, limit: int, window_seconds: int = 60) -> bool:
