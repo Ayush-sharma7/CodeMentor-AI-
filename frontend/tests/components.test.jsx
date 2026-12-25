@@ -204,4 +204,40 @@ describe('AI unavailable badges', () => {
     await waitFor(() => expect(screen.getByText('70/100')).toBeInTheDocument())
     expect(screen.getAllByText('AI unavailable').length).toBe(2)
   })
+
+  it('clears partial streamed text on reset event and shows AI unavailable badge', async () => {
+    vi.spyOn(api, 'presets').mockResolvedValue({ presets: [] })
+    let emitEvent
+    let resolveStream
+    vi.spyOn(api, 'assistantStream').mockImplementation((_payload, onEvent) => {
+      emitEvent = onEvent
+      return new Promise((resolve) => {
+        resolveStream = resolve
+      })
+    })
+    render(<AssistantView isAdmin={false} onOpenInPlayground={vi.fn()} onRefreshDashboard={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: /^Explain$/i }))
+    await waitFor(() => expect(emitEvent).toBeDefined())
+    emitEvent({ type: 'delta', text: 'PARTIAL_STALE_TEXT' })
+    await waitFor(() => expect(screen.getByText('PARTIAL_STALE_TEXT')).toBeInTheDocument())
+    emitEvent({ type: 'reset' })
+    await waitFor(() => expect(screen.queryByText('PARTIAL_STALE_TEXT')).not.toBeInTheDocument())
+    const fallback = {
+      mode: 'explain',
+      level: 'beginner',
+      provider: 'demo',
+      summary: 'Clean fallback summary.',
+      hints: [],
+      rag_sources: [],
+      agent_trace: [],
+      tutor_steps: [],
+      usage: { total_tokens: 12 },
+      ai_unavailable: true,
+      ai_error: 'Stream interrupted',
+    }
+    emitEvent({ type: 'done', result: fallback })
+    resolveStream(fallback)
+    await waitFor(() => expect(screen.getByText('Clean fallback summary.')).toBeInTheDocument())
+    expect(screen.getByText('AI unavailable')).toBeInTheDocument()
+  })
 })

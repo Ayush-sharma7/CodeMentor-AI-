@@ -178,6 +178,7 @@ export default function AssistantView({
         if (evt.type === 'status') setStreamStep(evt.step)
         else if (evt.type === 'trace') setStreamStep(`Running: ${evt.trace.step}`)
         else if (evt.type === 'delta') setStreamText((prev) => prev + evt.text)
+        else if (evt.type === 'reset') setStreamText('')
         else if (evt.type === 'done' && evt.result) setResult(evt.result)
       })
       if (finalRes) setResult(finalRes)

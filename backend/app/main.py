@@ -664,15 +664,18 @@ def stream_assistant(
     async def event_gen():
         _t0 = _time.perf_counter()
         final_result = None
+        usage_tracker: Dict[str, Any] = {"total_tokens": 0, "estimated": True, "cache_hit": False}
+        stream_iter = ai_engine.stream_run(
+            mode=req.mode,
+            code=req.code,
+            prompt=req.prompt,
+            language="python",
+            error_output=req.error_output,
+            level=req.level,
+            usage_tracker=usage_tracker,
+        )
         try:
-            for event in ai_engine.stream_run(
-                mode=req.mode,
-                code=req.code,
-                prompt=req.prompt,
-                language="python",
-                error_output=req.error_output,
-                level=req.level,
-            ):
+            for event in stream_iter:
                 if await request.is_disconnected():
                     _logging.getLogger("codementor.ai").info("SSE client disconnected; cancelling stream.")
                     return
@@ -709,13 +712,17 @@ def stream_assistant(
         except Exception as exc:
             _logging.getLogger("codementor.ai").error("SSE stream error: %s", exc)
             yield f"data: {_json.dumps({'type': 'error', 'detail': 'AI stream interrupted. Please retry.'})}\n\n"
-            return
-
-        if final_result:
+        finally:
+            if hasattr(stream_iter, "close"):
+                try:
+                    stream_iter.close()
+                except Exception as exc:
+                    _logging.getLogger("codementor.ai").debug("SSE generator close failed: %s", exc)
             _ms = round((_time.perf_counter() - _t0) * 1000, 1)
-            _tok = 0 if final_result.get("cache_hit") else final_result.get("usage", {}).get("total_tokens", 0)
+            _cache_hit = bool(usage_tracker.get("cache_hit") or (final_result and final_result.get("cache_hit")))
+            _tok = 0 if _cache_hit else int(usage_tracker.get("total_tokens", 0))
             _add_ai_quota_tokens_safe(subject, _tok)
-            metrics.record_ai(_ms, _tok, cache_hit=bool(final_result.get("cache_hit")))
+            metrics.record_ai(_ms, _tok, cache_hit=_cache_hit)
 
     return StreamingResponse(event_gen(), media_type="text/event-stream")
 
