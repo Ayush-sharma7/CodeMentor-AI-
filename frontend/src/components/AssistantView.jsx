@@ -69,6 +69,7 @@ export default function AssistantView({
   initialMode,
   initialError,
   theme = 'dark',
+  isAdmin = false,
   onOpenInPlayground,
   onRefreshDashboard,
 }) {
@@ -355,34 +356,44 @@ export default function AssistantView({
         <div className="glass-card rounded-2xl p-4 border-cyan-500/30">
           <div className="flex flex-col md:flex-row gap-4">
             <div className="flex-1">
-              <h4 className="text-sm font-semibold text-white mb-1">Add Custom Python Notes to RAG</h4>
-              <p className="text-xs text-slate-400 mb-3">
-                Upload study notes or debugging checklists — indexed immediately by the TF-IDF RAG engine.
-              </p>
-              <form onSubmit={handleUploadKb} className="space-y-2">
-                <input
-                  value={kbTitle}
-                  onChange={(e) => setKbTitle(e.target.value)}
-                  placeholder="Note title (e.g., sorting_notes)"
-                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-400"
-                />
-                <textarea
-                  value={kbContent}
-                  onChange={(e) => setKbContent(e.target.value)}
-                  rows={3}
-                  placeholder="# Heading&#10;Paste concept notes, pitfalls, or formulas..."
-                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-400"
-                />
-                <div className="flex items-center gap-3">
-                  <button
-                    type="submit"
-                    className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs cursor-pointer"
-                  >
-                    Index into RAG
-                  </button>
-                  {kbMsg && <span className="text-xs text-emerald-300">{kbMsg}</span>}
-                </div>
-              </form>
+              <h4 className="text-sm font-semibold text-white mb-1">
+                {isAdmin ? 'Add Custom Python Notes to RAG' : 'Indexed RAG Knowledge Base'}
+              </h4>
+              {isAdmin ? (
+                <>
+                  <p className="text-xs text-slate-400 mb-3">
+                    Upload `.md` or `.txt` study notes — indexed immediately by the TF-IDF RAG engine (admin-only).
+                  </p>
+                  <form onSubmit={handleUploadKb} className="space-y-2">
+                    <input
+                      value={kbTitle}
+                      onChange={(e) => setKbTitle(e.target.value)}
+                      placeholder="Note title (e.g., sorting_notes.md)"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-400"
+                    />
+                    <textarea
+                      value={kbContent}
+                      onChange={(e) => setKbContent(e.target.value)}
+                      rows={3}
+                      placeholder="# Heading&#10;Paste concept notes, pitfalls, or formulas..."
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-400"
+                    />
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="submit"
+                        className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs cursor-pointer"
+                      >
+                        Index into RAG
+                      </button>
+                      {kbMsg && <span className="text-xs text-emerald-300">{kbMsg}</span>}
+                    </div>
+                  </form>
+                </>
+              ) : (
+                <p className="text-xs text-slate-400">
+                  Every AI explanation and debug response cites sections retrieved from these verified Python & DSA guides. Uploading new documents requires administrator privileges.
+                </p>
+              )}
             </div>
             <div className="md:w-64">
               <p className="text-xs font-semibold text-slate-300 mb-2">Indexed Guides</p>

@@ -168,3 +168,50 @@ def invalidate_user_sessions(user_id: str) -> None:
     now = int(time.time())
     with _REVOKED_LOCK:
         _USER_INVALID_BEFORE[user_id] = now
+
+
+def create_quiz_token(questions: list[Dict[str, Any]], ttl_seconds: int = 3600) -> str:
+    """Create a stateless HMAC-signed quiz answer seal (serverless multi-instance safe)."""
+    now = int(time.time())
+    compact = [
+        {
+            "id": str(q["id"]),
+            "topic": str(q.get("topic", "Mixed")),
+            "question": str(q.get("question", "")),
+            "answer_index": int(q.get("answer_index", 0)),
+            "explanation": str(q.get("explanation", ""))[:400],
+        }
+        for q in questions
+    ]
+    header = _b64url_encode(json.dumps({"alg": "HS256", "typ": "CMQ"}).encode("utf-8"))
+    payload = _b64url_encode(
+        json.dumps({"qs": compact, "iat": now, "exp": now + ttl_seconds}).encode("utf-8")
+    )
+    signing_input = f"{header}.{payload}".encode("ascii")
+    sig = _b64url_encode(hmac.new(_AUTH_SECRET, signing_input, hashlib.sha256).digest())
+    return f"{header}.{payload}.{sig}"
+
+
+def verify_quiz_token(token: str) -> Optional[list[Dict[str, Any]]]:
+    """Verify HMAC signature and expiry of a quiz answer token. Returns question dicts or None."""
+    try:
+        parts = token.strip().split(".")
+        if len(parts) != 3:
+            return None
+        header_b64, payload_b64, sig = parts
+        signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
+        expected_sig = _b64url_encode(hmac.new(_AUTH_SECRET, signing_input, hashlib.sha256).digest())
+        if not hmac.compare_digest(sig, expected_sig):
+            return None
+        hdr = json.loads(_b64url_decode(header_b64).decode("utf-8"))
+        if hdr.get("alg") != "HS256" or hdr.get("typ") != "CMQ":
+            return None
+        data = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+        if int(data.get("exp", 0)) <= int(time.time()):
+            return None
+        qs = data.get("qs")
+        if not isinstance(qs, list):
+            return None
+        return qs
+    except Exception:
+        return None

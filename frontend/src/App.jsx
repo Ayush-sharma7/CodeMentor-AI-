@@ -80,6 +80,7 @@ export default function App() {
   const [playgroundCode, setPlaygroundCode] = useState('')
   const [playgroundProblemId, setPlaygroundProblemId] = useState('')
   const [dsaProblemId, setDsaProblemId] = useState('')
+  const [dsaTopic, setDsaTopic] = useState('All')
   const [quizTopic, setQuizTopic] = useState('Mixed')
 
   useEffect(() => {
@@ -391,6 +392,7 @@ export default function App() {
                 initialMode={assistantMode}
                 initialError={assistantError}
                 theme={theme}
+                isAdmin={!!authUser?.is_admin}
                 onOpenInPlayground={openCodeInPlayground}
                 onRefreshDashboard={refreshDashboard}
               />
@@ -398,6 +400,7 @@ export default function App() {
             {tab === 'dsa' && (
               <DsaLearningView
                 initialProblemId={dsaProblemId}
+                initialTopic={dsaTopic}
                 onSolveInPlayground={solveInPlayground}
                 onAskAI={askAI}
               />
@@ -426,7 +429,11 @@ export default function App() {
             {tab === 'roadmap' && (
               <RoadmapView
                 userSkillLevel={authUser?.skill_level || dashboard?.user?.skill_level}
-                onPracticeTopic={() => setTab('dsa')}
+                onPracticeTopic={(t) => {
+                  setDsaTopic(t || 'All')
+                  setDsaProblemId('')
+                  setTab('dsa')
+                }}
                 onQuizTopic={(t) => {
                   setQuizTopic(t)
                   setTab('quiz')

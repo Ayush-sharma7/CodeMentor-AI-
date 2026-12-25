@@ -26,12 +26,17 @@ export default function SnippetsView({ onOpenInPlayground, onAskAI, onRefreshDas
   const [topic, setTopic] = useState('Arrays')
   const [notes, setNotes] = useState('')
   const [code, setCode] = useState('')
+  const [error, setError] = useState('')
 
   const load = async (q = query, fav = favOnly) => {
     setLoading(true)
+    setError('')
     try {
       const res = await api.snippets.list(q, fav)
       setSnippets(res.snippets || [])
+    } catch (err) {
+      setSnippets([])
+      setError(err?.message || 'Sign in to view and manage your saved snippets.')
     } finally {
       setLoading(false)
     }
@@ -44,24 +49,39 @@ export default function SnippetsView({ onOpenInPlayground, onAskAI, onRefreshDas
   const handleCreate = async (e) => {
     e.preventDefault()
     if (!title.trim() || !code.trim()) return
-    await api.snippets.create({ title, topic, code, notes })
-    setTitle('')
-    setNotes('')
-    setCode('')
-    setCreating(false)
-    await load()
-    onRefreshDashboard?.()
+    setError('')
+    try {
+      await api.snippets.create({ title, topic, code, notes })
+      setTitle('')
+      setNotes('')
+      setCode('')
+      setCreating(false)
+      await load()
+      onRefreshDashboard?.()
+    } catch (err) {
+      setError(err?.message || 'Sign in to save snippets.')
+    }
   }
 
   const toggleFav = async (id) => {
-    await api.snippets.toggleFavorite(id)
-    load()
+    setError('')
+    try {
+      await api.snippets.toggleFavorite(id)
+      load()
+    } catch (err) {
+      setError(err?.message || 'Could not update snippet.')
+    }
   }
 
   const remove = async (id) => {
-    await api.snippets.remove(id)
-    await load()
-    onRefreshDashboard?.()
+    setError('')
+    try {
+      await api.snippets.remove(id)
+      await load()
+      onRefreshDashboard?.()
+    } catch (err) {
+      setError(err?.message || 'Could not delete snippet.')
+    }
   }
 
   const copy = async (s) => {
@@ -133,6 +153,12 @@ export default function SnippetsView({ onOpenInPlayground, onAskAI, onRefreshDas
           <Plus className="w-4 h-4" /> New Snippet
         </button>
       </div>
+
+      {error && (
+        <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-xs text-rose-200">
+          {error}
+        </div>
+      )}
 
       {creating && (
         <form onSubmit={handleCreate} className="glass-card rounded-2xl p-5 space-y-3 border-indigo-500/30">

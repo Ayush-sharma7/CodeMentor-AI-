@@ -8,14 +8,30 @@ services:
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /api/health
     envVars:
+      - key: ENV
+        value: production
       - key: PYTHON_VERSION
         value: 3.12.7
       - key: KNOWLEDGE_BASE_DIR
         value: ../knowledge_base
+      - key: REQUIRE_PERSISTENT_DB
+        value: "true"
+      - key: REQUIRE_ISOLATED_SANDBOX
+        value: "true"
       - key: SANDBOX_MODE
-        value: local
+        value: remote
+      - key: REMOTE_SANDBOX_URL
+        sync: false
+      - key: REMOTE_SANDBOX_API_KEY
+        sync: false
+      - key: AUTH_SECRET
+        sync: false
+      - key: ADMIN_API_KEY
+        sync: false
+      - key: ADMIN_EMAILS
+        sync: false
       - key: FRONTEND_ORIGIN_REGEX
-        value: https://.*\.vercel\.app
+        value: https://codementor-ai[a-z0-9\-]*\.vercel\.app
       - key: GEMINI_API_KEY
         sync: false
       - key: SUPABASE_URL

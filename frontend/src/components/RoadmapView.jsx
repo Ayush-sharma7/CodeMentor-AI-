@@ -16,12 +16,15 @@ export default function RoadmapView({ userSkillLevel, onPracticeTopic, onQuizTop
   const [level, setLevel] = useState(userSkillLevel || 'Beginner')
   const [roadmap, setRoadmap] = useState(null)
   const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
 
   useEffect(() => {
     setLoading(true)
+    setError('')
     api
       .roadmap(level)
       .then((res) => setRoadmap(res))
+      .catch((err) => setError(err?.message || 'Could not load learning roadmap.'))
       .finally(() => setLoading(false))
   }, [level])
 
@@ -96,6 +99,12 @@ export default function RoadmapView({ userSkillLevel, onPracticeTopic, onQuizTop
       </div>
 
       {/* Topic Steps Grid */}
+      {error && (
+        <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-xs text-rose-200">
+          {error}
+        </div>
+      )}
+
       {loading || !roadmap ? (
         <div className="glass-card rounded-2xl p-5">
           <ListSkeleton rows={5} />

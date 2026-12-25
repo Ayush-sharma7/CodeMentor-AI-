@@ -15,7 +15,14 @@ from pydantic import BaseModel, Field
 from .ai_engine import AIMentorEngine
 from .ai_guards import user_quota
 from .analyzer import analyze_code
-from .auth import create_token, invalidate_user_sessions, revoke_token, verify_token
+from .auth import (
+    create_quiz_token,
+    create_token,
+    invalidate_user_sessions,
+    revoke_token,
+    verify_quiz_token,
+    verify_token,
+)
 from .metrics import metrics
 from .middleware import ProductionMiddleware
 from .config import (
@@ -125,6 +132,7 @@ class QuizSubmitRequest(BaseModel):
     topic: str = "Mixed"
     difficulty: str = "Beginner"
     answers: List[Dict[str, Any]]  # [{"id": "q-b1", "selected_index": 0}]
+    quiz_token: Optional[str] = None
 
 
 class QuizGenerateRequest(BaseModel):
@@ -344,7 +352,10 @@ def signin(req: SignInRequest) -> Dict[str, Any]:
 @app.get("/api/auth/me")
 def get_me(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     user_id = _require_user_id(authorization)
-    return {"user": db.get_user(user_id)}
+    user = dict(db.get_user(user_id))
+    email = str(user.get("email") or "").strip().lower()
+    user["is_admin"] = bool(ADMIN_EMAILS and email in ADMIN_EMAILS)
+    return {"user": user}
 
 
 @app.patch("/api/auth/profile")
@@ -883,7 +894,8 @@ def generate_quiz(req: QuizGenerateRequest) -> Dict[str, Any]:
         qid = str(q["id"])
         _GENERATED_QUIZ_CACHE[qid] = q
         safe_qs.append({"id": qid, "topic": q["topic"], "question": q["question"], "options": q["options"]})
-    return {"topic": req.topic, "difficulty": req.difficulty, "questions": safe_qs}
+    quiz_token = create_quiz_token(raw_qs)
+    return {"topic": req.topic, "difficulty": req.difficulty, "questions": safe_qs, "quiz_token": quiz_token}
 
 
 @app.post("/api/quiz/submit")
@@ -899,6 +911,11 @@ def submit_quiz(
     for q in EXTRA_QUIZ_QUESTIONS:
         all_bank[q["id"]] = q
     all_bank.update(_GENERATED_QUIZ_CACHE)
+    if req.quiz_token:
+        sealed = verify_quiz_token(req.quiz_token)
+        if sealed:
+            for q in sealed:
+                all_bank[q["id"]] = q
 
     graded = []
     correct_count = 0
@@ -951,7 +968,11 @@ def start_interview(
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     user_id = _require_user_id(authorization)
-    picked = ai_engine.pick_interview_question(topic=req.topic, difficulty=req.difficulty)
+    recent = db.get_interview_history(limit=10, user_id=user_id)
+    exclude = [h.get("question", "") for h in recent if h.get("topic") == req.topic]
+    picked = ai_engine.pick_interview_question(
+        topic=req.topic, difficulty=req.difficulty, exclude_questions=exclude
+    )
     session = db.create_interview_session(
         user_id=user_id,
         topic=picked["topic"],

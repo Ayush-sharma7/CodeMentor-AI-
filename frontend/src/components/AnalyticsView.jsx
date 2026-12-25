@@ -25,7 +25,7 @@ export default function AnalyticsView({ data, onOpenProblem }) {
     )
   }
 
-  const { progress, quiz_results, recommendation } = data
+  const { is_authenticated = true, progress, quiz_results, recommendation } = data
 
   const barData = progress.map((p) => ({
     topic: p.topic.length > 12 ? p.topic.slice(0, 11) + '…' : p.topic,
@@ -34,7 +34,7 @@ export default function AnalyticsView({ data, onOpenProblem }) {
     Quiz: Math.round(p.quiz_accuracy),
   }))
 
-  const radarData = progress.slice(0, 8).map((p) => ({
+  const radarData = progress.map((p) => ({
     topic: p.topic.split(' ')[0],
     fullTopic: p.topic,
     score: Math.round(p.mastery_score),
@@ -50,6 +50,11 @@ export default function AnalyticsView({ data, onOpenProblem }) {
 
   return (
     <div className="space-y-5">
+      {!is_authenticated && (
+        <div className="glass-card rounded-2xl p-4 border border-amber-500/30 bg-amber-500/5 text-xs text-amber-100">
+          <strong className="text-amber-300">Guest Preview:</strong> Sign in to populate your real DSA mastery, quiz accuracy trend, and personalized strengths/weaknesses.
+        </div>
+      )}
       {/* AI Strengths & Weaknesses */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="glass-card rounded-2xl p-5">

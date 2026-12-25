@@ -203,20 +203,24 @@ export default function AuthModal({ open, initialMode = 'signin', onClose, onSuc
             </button>
           </form>
 
-          <div className="relative flex items-center py-1">
-            <div className="flex-1 border-t border-slate-800" />
-            <span className="px-3 text-[10px] uppercase tracking-wider text-slate-500">or quick demo</span>
-            <div className="flex-1 border-t border-slate-800" />
-          </div>
+          {import.meta.env.VITE_ENABLE_DEMO_LOGIN !== 'false' && (
+            <>
+              <div className="relative flex items-center py-1">
+                <div className="flex-1 border-t border-slate-800" />
+                <span className="px-3 text-[10px] uppercase tracking-wider text-slate-500">or quick demo</span>
+                <div className="flex-1 border-t border-slate-800" />
+              </div>
 
-          <button
-            type="button"
-            disabled={loading}
-            onClick={demoSignIn}
-            className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-semibold transition cursor-pointer"
-          >
-            Continue as Demo Student (Aarav Sharma)
-          </button>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={demoSignIn}
+                className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-semibold transition cursor-pointer"
+              >
+                Continue as Demo Student (Aarav Sharma)
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>

@@ -73,7 +73,9 @@ FRONTEND_ORIGINS = [
     if origin.strip()
 ]
 
-FRONTEND_ORIGIN_REGEX = os.getenv("FRONTEND_ORIGIN_REGEX", r"https://.*\.vercel\.app").strip() or None
+FRONTEND_ORIGIN_REGEX = (
+    os.getenv("FRONTEND_ORIGIN_REGEX", r"https://codementor-ai[a-z0-9\-]*\.vercel\.app").strip() or None
+)
 
 AI_PROVIDER = "gemini" if GEMINI_API_KEY else "demo"
 DB_PROVIDER = "supabase" if SUPABASE_CONFIGURED else "sqlite"

@@ -18,9 +18,9 @@ const diffColors = {
   Hard: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
 }
 
-export default function DsaLearningView({ initialProblemId, onSolveInPlayground, onAskAI }) {
+export default function DsaLearningView({ initialProblemId, initialTopic = 'All', onSolveInPlayground, onAskAI }) {
   const [topics, setTopics] = useState([])
-  const [selectedTopic, setSelectedTopic] = useState('All')
+  const [selectedTopic, setSelectedTopic] = useState(initialTopic || 'All')
   const [selectedDifficulty, setSelectedDifficulty] = useState('All')
   const [problems, setProblems] = useState([])
   const [detail, setDetail] = useState(null)
@@ -31,7 +31,7 @@ export default function DsaLearningView({ initialProblemId, onSolveInPlayground,
   const [loadError, setLoadError] = useState('')
 
   useEffect(() => {
-    Promise.all([api.topics(), api.problems()])
+    Promise.all([api.topics(), api.problems(initialTopic || 'All', 'All')])
       .then(([tRes, pRes]) => {
         setTopics(tRes.topics || [])
         setProblems(pRes.problems || [])
@@ -39,6 +39,12 @@ export default function DsaLearningView({ initialProblemId, onSolveInPlayground,
       .catch((err) => setLoadError(err?.message || 'Could not load DSA problems.'))
       .finally(() => setLoadingList(false))
   }, [])
+
+  useEffect(() => {
+    if (initialTopic && initialTopic !== selectedTopic) {
+      filterTopic(initialTopic, selectedDifficulty)
+    }
+  }, [initialTopic])
 
   useEffect(() => {
     if (initialProblemId) {

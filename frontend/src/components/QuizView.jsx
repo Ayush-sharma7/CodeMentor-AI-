@@ -32,9 +32,12 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
   const [count, setCount] = useState(5)
   const [userPickedDifficulty, setUserPickedDifficulty] = useState(false)
   const [questions, setQuestions] = useState([])
+  const [quizToken, setQuizToken] = useState('')
   const [answers, setAnswers] = useState({})
   const [result, setResult] = useState(null)
   const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const lastKeyRef = React.useRef('')
 
   useEffect(() => {
     if (recommendedDifficulty && !userPickedDifficulty && recommendedDifficulty !== difficulty) {
@@ -47,33 +50,46 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
   }, [initialTopic])
 
   useEffect(() => {
+    const key = `${topic}|${difficulty}|${count}`
+    if (lastKeyRef.current === key) return
+    lastKeyRef.current = key
     generateQuiz(topic, difficulty, count)
   }, [difficulty, topic, count])
 
   const generateQuiz = async (t, lvl, n) => {
     setLoading(true)
+    setError('')
     setResult(null)
     setAnswers({})
     try {
       const res = await api.generateQuiz({ topic: t, difficulty: lvl, count: n })
       setQuestions(res.questions || [])
+      setQuizToken(res.quiz_token || '')
+    } catch (err) {
+      setError(err?.message || 'Could not generate quiz. Please try again.')
     } finally {
       setLoading(false)
     }
   }
 
   const handleSubmit = async () => {
+    setError('')
     const payload = {
       topic,
       difficulty,
+      quiz_token: quizToken || undefined,
       answers: questions.map((q) => ({
         id: q.id,
         selected_index: answers[q.id] ?? -1,
       })),
     }
-    const res = await api.submitQuiz(payload)
-    setResult(res)
-    onRefreshDashboard?.()
+    try {
+      const res = await api.submitQuiz(payload)
+      setResult(res)
+      onRefreshDashboard?.()
+    } catch (err) {
+      setError(err?.message || 'Could not submit quiz. Please sign in to save and grade results.')
+    }
   }
 
   const answeredCount = Object.keys(answers).length
@@ -147,6 +163,12 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
         </div>
 
         {/* Score Banner */}
+        {error && (
+          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-xs text-rose-200">
+            {error}
+          </div>
+        )}
+
         {result && (
           <div className="glass-card rounded-2xl p-5 border-emerald-500/30 flex items-center justify-between gap-4">
             <div className="flex items-center gap-3">

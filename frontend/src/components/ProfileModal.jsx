@@ -44,10 +44,14 @@ export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut
     setError('')
     try {
       await api.auth.changePassword({ current_password: curPwd, new_password: newPwd })
-      setPwdMsg('Password updated!')
+      setPwdMsg('Password updated! Please sign in again with your new password.')
       setCurPwd('')
       setNewPwd('')
       setShowPwdForm(false)
+      setTimeout(() => {
+        onClose()
+        onSignOut?.()
+      }, 1200)
     } catch (err) {
       setError(err.message || 'Could not change password.')
     }

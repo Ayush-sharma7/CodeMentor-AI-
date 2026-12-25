@@ -62,7 +62,14 @@ export const api = {
       body: JSON.stringify(payload),
     })
     if (!res.ok) {
-      throw new Error(`Stream request failed (${res.status})`)
+      let msg = `Stream request failed (${res.status})`
+      try {
+        const data = await res.json()
+        if (data?.detail) msg = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail)
+      } catch {
+        // ignore parse errors
+      }
+      throw new Error(msg)
     }
     if (!res.body) {
       const data = await request('/assistant', { method: 'POST', body: JSON.stringify(payload) })

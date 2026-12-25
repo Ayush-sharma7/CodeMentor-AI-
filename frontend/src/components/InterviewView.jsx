@@ -36,6 +36,7 @@ export default function InterviewView({ onRefreshDashboard }) {
   const [history, setHistory] = useState([])
   const [loading, setLoading] = useState(false)
   const [evaluating, setEvaluating] = useState(false)
+  const [error, setError] = useState('')
   const [seconds, setSeconds] = useState(0)
 
   const loadHistory = () => {
@@ -54,6 +55,7 @@ export default function InterviewView({ onRefreshDashboard }) {
 
   const startQuestion = async () => {
     setLoading(true)
+    setError('')
     setEvaluation(null)
     setAnswer('')
     setShowHint(false)
@@ -61,6 +63,8 @@ export default function InterviewView({ onRefreshDashboard }) {
     try {
       const res = await api.interview.start({ topic, difficulty })
       setSession(res.session)
+    } catch (err) {
+      setError(err?.message || 'Sign in to start a mock interview session.')
     } finally {
       setLoading(false)
     }
@@ -69,11 +73,14 @@ export default function InterviewView({ onRefreshDashboard }) {
   const submitAnswer = async () => {
     if (!session || !answer.trim()) return
     setEvaluating(true)
+    setError('')
     try {
       const res = await api.interview.evaluate({ session_id: session.id, answer })
       setEvaluation(res)
       loadHistory()
       onRefreshDashboard?.()
+    } catch (err) {
+      setError(err?.message || 'Could not evaluate answer. Please sign in and retry.')
     } finally {
       setEvaluating(false)
     }
@@ -120,6 +127,12 @@ export default function InterviewView({ onRefreshDashboard }) {
             {session ? 'Next Question' : 'Start Interview'}
           </button>
         </div>
+
+        {error && (
+          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-xs text-rose-200">
+            {error}
+          </div>
+        )}
 
         {!session ? (
           <div className="glass-card rounded-2xl p-12 text-center space-y-3">

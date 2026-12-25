@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import hashlib
 import re
 import threading
@@ -65,11 +66,11 @@ class SafeResponseCache:
                 self._store.pop(key, None)
                 return None
             self._store.move_to_end(key)
-            return dict(value)
+            return copy.deepcopy(value)
 
     def set(self, key: str, value: Dict[str, Any]) -> None:
         with self._lock:
-            self._store[key] = (time.time(), dict(value))
+            self._store[key] = (time.time(), copy.deepcopy(value))
             self._store.move_to_end(key)
             while len(self._store) > self.max_size:
                 self._store.popitem(last=False)
