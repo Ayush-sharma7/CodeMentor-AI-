@@ -552,3 +552,17 @@ class SupabaseDatabase:
             params={"user_id": f"eq.{_to_uuid(user_id)}", "select": "invalid_before", "limit": 1},
         ) or []
         return int(rows[0]["invalid_before"]) if rows else None
+
+    # ── Shared Multi-Instance Rate Limiting ──────────────────────────────────
+    def check_and_increment_rate_limit(self, bucket_key: str, limit: int, window_seconds: int = 60) -> bool:
+        """Atomically increment rate limit across instances via Postgres RPC."""
+        res = self._req(
+            "POST",
+            "rpc/increment_rate_limit",
+            json_body={
+                "p_bucket_key": bucket_key,
+                "p_window_seconds": int(window_seconds),
+                "p_limit": int(limit),
+            },
+        )
+        return bool(res)

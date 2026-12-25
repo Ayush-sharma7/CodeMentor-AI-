@@ -6,7 +6,7 @@ services:
     plan: free
     buildCommand: pip install --upgrade pip && pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
-    healthCheckPath: /api/health
+    healthCheckPath: /api/health/live
     envVars:
       - key: ENV
         value: production
@@ -30,8 +30,14 @@ services:
         sync: false
       - key: ADMIN_EMAILS
         sync: false
-      - key: FRONTEND_ORIGIN_REGEX
-        value: https://codementor-ai[a-z0-9\-]*\.vercel\.app
+      - key: ALLOW_DEMO_LOGIN
+        value: "false"
+      - key: FRONTEND_ORIGINS
+        value: https://codementor-ai-three-ashen.vercel.app,https://codementor-ai-ayush-sharma3.vercel.app
+      - key: TRUST_PROXY_HEADERS
+        value: "false"
+      - key: TRUSTED_PROXY_IPS
+        sync: false
       - key: GEMINI_API_KEY
         sync: false
       - key: SUPABASE_URL

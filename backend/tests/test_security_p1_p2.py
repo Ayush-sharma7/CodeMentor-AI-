@@ -170,7 +170,7 @@ class SecurityP1P2Test(unittest.TestCase):
 
     # ── 5. Strong password policy ───────────────────────────────────────────
     def test_password_policy_enforced(self) -> None:
-        for weak in ("short", "alllowercase123", "NoDigitsHere!", "password", "12345678"):
+        for weak in ("short", "alllowercase123", "NoDigitsOrSymbols", "password", "12345678"):
             r = self.client.post(
                 "/api/auth/signup",
                 json={"full_name": "Weak Test", "email": "weak@test.dev", "password": weak},
@@ -218,6 +218,51 @@ class SecurityP1P2Test(unittest.TestCase):
         for i in range(10):
             q.record(f"u-{i}", 10)
         self.assertLessEqual(len(q._usage), 4)
+
+    # ── 8. Shared multi-instance rate limiting (fail-closed) ────────────────
+    def test_shared_rate_limit_across_instances_and_fail_closed(self) -> None:
+        shared_path = Path(tempfile.gettempdir()) / "codementor_rl_shared.db"
+        shared_path.unlink(missing_ok=True)
+        try:
+            db1 = LocalDatabase(db_path=shared_path)
+            db2 = LocalDatabase(db_path=shared_path)
+
+            # Instance 1 consumes 2 slots; Instance 2 sees count=2 and blocks the 3rd
+            self.assertTrue(db1.check_and_increment_rate_limit("api:203.0.113.7", limit=2, window_seconds=60))
+            self.assertTrue(db1.check_and_increment_rate_limit("api:203.0.113.7", limit=2, window_seconds=60))
+            self.assertFalse(db2.check_and_increment_rate_limit("api:203.0.113.7", limit=2, window_seconds=60))
+
+            # Store outage fails closed with 503 (never silently allows unlimited traffic)
+            broken_store = MagicMock()
+            broken_store.check_and_increment_rate_limit.side_effect = RuntimeError("db down")
+            orig = mw_mod._RATE_LIMIT_STORE
+            mw_mod.configure_rate_limit_store(broken_store)
+            try:
+                r = self.client.post("/api/quiz/generate", json={"topic": "Arrays", "difficulty": "Beginner", "count": 3})
+                self.assertEqual(r.status_code, 503)
+            finally:
+                mw_mod.configure_rate_limit_store(orig)
+        finally:
+            shared_path.unlink(missing_ok=True)
+
+    # ── 9. Separate public liveness & readiness probes ──────────────────────
+    def test_liveness_and_readiness_endpoints(self) -> None:
+        live = self.client.get("/api/health/live")
+        self.assertEqual(live.status_code, 200)
+        self.assertEqual(live.json(), {"status": "ok"})
+
+        ready = self.client.get("/api/health/ready")
+        self.assertEqual(ready.status_code, 200)
+        self.assertEqual(ready.json()["status"], "ready")
+        self.assertEqual(ready.json()["checks"]["database"], "ok")
+
+        # Readiness returns 503 when isolation is required but unavailable
+        from app import main as main_mod
+        with patch.object(main_mod, "REQUIRE_ISOLATED_SANDBOX", True):
+            not_ready = self.client.get("/api/health/ready")
+            self.assertEqual(not_ready.status_code, 503)
+            self.assertEqual(not_ready.json()["status"], "not_ready")
+            self.assertEqual(not_ready.json()["checks"]["sandbox"], "not_isolated")
 
 
 if __name__ == "__main__":

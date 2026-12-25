@@ -180,6 +180,12 @@ class LocalDatabase:
                     user_id TEXT PRIMARY KEY,
                     invalid_before INTEGER NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS rate_limit_counters (
+                    bucket_key TEXT PRIMARY KEY,
+                    window_start INTEGER NOT NULL,
+                    hit_count INTEGER NOT NULL DEFAULT 1
+                );
                 """
             )
             # Safe migration for existing SQLite databases created before auth fields
@@ -988,3 +994,35 @@ class LocalDatabase:
         with self._connect() as conn:
             conn.execute("DELETE FROM revoked_tokens")
             conn.execute("DELETE FROM user_session_versions")
+
+    # ── Shared Multi-Instance Rate Limiting ──────────────────────────────────
+    def check_and_increment_rate_limit(self, bucket_key: str, limit: int, window_seconds: int = 60) -> bool:
+        """Atomically increment fixed-window counter. Returns True if allowed, False if limited."""
+        now = int(datetime.now(timezone.utc).timestamp())
+        win = (now // max(1, window_seconds)) * max(1, window_seconds)
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM rate_limit_counters WHERE window_start < ?",
+                (now - max(120, window_seconds * 2),),
+            )
+            row = conn.execute(
+                "SELECT window_start, hit_count FROM rate_limit_counters WHERE bucket_key = ?",
+                (bucket_key,),
+            ).fetchone()
+            if row and int(row["window_start"]) == win:
+                new_count = int(row["hit_count"]) + 1
+                conn.execute(
+                    "UPDATE rate_limit_counters SET hit_count = ? WHERE bucket_key = ?",
+                    (new_count, bucket_key),
+                )
+            else:
+                new_count = 1
+                conn.execute(
+                    "INSERT OR REPLACE INTO rate_limit_counters (bucket_key, window_start, hit_count) VALUES (?, ?, ?)",
+                    (bucket_key, win, new_count),
+                )
+            return new_count <= limit
+
+    def clear_rate_limits(self) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM rate_limit_counters")

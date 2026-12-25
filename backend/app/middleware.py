@@ -37,13 +37,25 @@ _AUTH_PATHS = ("/api/auth/signin", "/api/auth/signup", "/api/auth/change-passwor
 
 _buckets: OrderedDict[str, Deque[float]] = OrderedDict()
 _last_prune_ts = 0.0
+_RATE_LIMIT_STORE = None
 
 
-def reset_rate_limits() -> None:
-    """Clear in-memory rate-limit buckets (useful for automated tests)."""
+def configure_rate_limit_store(store) -> None:
+    """Attach a persistent shared rate-limit store for multi-instance enforcement."""
+    global _RATE_LIMIT_STORE
+    _RATE_LIMIT_STORE = store
+
+
+def reset_rate_limits(clear_store: bool = True) -> None:
+    """Clear in-memory (and optionally attached shared store) rate-limit buckets."""
     global _last_prune_ts
     _buckets.clear()
     _last_prune_ts = 0.0
+    if clear_store and _RATE_LIMIT_STORE is not None and hasattr(_RATE_LIMIT_STORE, "clear_rate_limits"):
+        try:
+            _RATE_LIMIT_STORE.clear_rate_limits()
+        except Exception:
+            pass
 
 
 def _parse_ip(raw: str) -> str | None:
@@ -199,17 +211,30 @@ class ProductionMiddleware:
             bucket_key = ""
 
         if limit and bucket_key:
-            _prune_buckets(now)
-            q = _buckets.get(bucket_key)
-            if q is None:
-                q = deque()
-                _buckets[bucket_key] = q
+            allowed = True
+            if _RATE_LIMIT_STORE is not None and hasattr(_RATE_LIMIT_STORE, "check_and_increment_rate_limit"):
+                try:
+                    allowed = _RATE_LIMIT_STORE.check_and_increment_rate_limit(bucket_key, limit, window_seconds=60)
+                except Exception as exc:
+                    logger.error("Shared rate-limit store failed for %s: %s", bucket_key, exc)
+                    await _send_json_error(send, 503, "Rate limiter temporarily unavailable.")
+                    return
             else:
-                _buckets.move_to_end(bucket_key)
-            cutoff = now - 60.0
-            while q and q[0] < cutoff:
-                q.popleft()
-            if len(q) >= limit:
+                _prune_buckets(now)
+                q = _buckets.get(bucket_key)
+                if q is None:
+                    q = deque()
+                    _buckets[bucket_key] = q
+                else:
+                    _buckets.move_to_end(bucket_key)
+                cutoff = now - 60.0
+                while q and q[0] < cutoff:
+                    q.popleft()
+                allowed = len(q) < limit
+                if allowed:
+                    q.append(now)
+
+            if not allowed:
                 metrics.record_http(429, 0.0)
                 await _send_json_error(
                     send,
@@ -218,7 +243,6 @@ class ProductionMiddleware:
                     headers=[(b"retry-after", b"60")],
                 )
                 return
-            q.append(now)
 
         # 3. Actual streamed body size enforcement (catches chunked & spoofed Content-Length)
         method = scope.get("method", "GET").upper()
@@ -251,7 +275,7 @@ class ProductionMiddleware:
                     m = replay_messages[idx]
                     idx += 1
                     return m
-                return {"type": "http.request", "body": b"", "more_body": False}
+                return await receive()
 
             downstream_receive = replay_receive
         else:

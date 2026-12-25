@@ -65,6 +65,9 @@ TRUST_PROXY_HEADERS = (
 ALLOW_INSECURE_REMOTE_SANDBOX_HTTP = (
     os.getenv("ALLOW_INSECURE_REMOTE_SANDBOX_HTTP", "false").strip().lower() == "true"
 )
+ALLOW_DEMO_LOGIN = (
+    os.getenv("ALLOW_DEMO_LOGIN", "false" if IS_PRODUCTION else "true").strip().lower() == "true"
+)
 
 _default_kb = (
     PROJECT_ROOT / "knowledge_base"
@@ -81,14 +84,20 @@ FRONTEND_ORIGINS = [
     origin.strip()
     for origin in os.getenv(
         "FRONTEND_ORIGINS",
-        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173",
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173,"
+        "https://codementor-ai-three-ashen.vercel.app,https://codementor-ai-ayush-sharma3.vercel.app",
     ).split(",")
     if origin.strip()
 ]
 
-FRONTEND_ORIGIN_REGEX = (
-    os.getenv("FRONTEND_ORIGIN_REGEX", r"https://codementor-ai[a-z0-9\-]*\.vercel\.app").strip() or None
-)
+# Explicit approved preview origins only (no broad *.vercel.app wildcard regex)
+APPROVED_PREVIEW_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("APPROVED_PREVIEW_ORIGINS", "").split(",")
+    if origin.strip()
+]
+FRONTEND_ORIGINS.extend(o for o in APPROVED_PREVIEW_ORIGINS if o not in FRONTEND_ORIGINS)
+FRONTEND_ORIGIN_REGEX = os.getenv("FRONTEND_ORIGIN_REGEX", "").strip() or None
 
 AI_PROVIDER = "gemini" if GEMINI_API_KEY else "demo"
 DB_PROVIDER = "supabase" if SUPABASE_CONFIGURED else "sqlite"

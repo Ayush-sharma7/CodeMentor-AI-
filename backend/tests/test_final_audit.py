@@ -348,14 +348,23 @@ class FinalSecurityAuditTest(unittest.TestCase):
         self.assertNotIn("improved_code", clean)
         self.assertNotIn("optimized_complexity", clean)
 
-    def test_word_boundary_interview_rubric_and_cors_regex(self) -> None:
-        import re
-        from app.config import FRONTEND_ORIGIN_REGEX
+    def test_word_boundary_interview_rubric_and_cors_allowlist(self) -> None:
+        from app.config import FRONTEND_ORIGINS, FRONTEND_ORIGIN_REGEX
 
-        # Unrelated Vercel app must NOT match CORS regex
-        self.assertIsNotNone(FRONTEND_ORIGIN_REGEX)
-        self.assertIsNone(re.fullmatch(FRONTEND_ORIGIN_REGEX, "https://evil-attacker.vercel.app"))
-        self.assertIsNotNone(re.fullmatch(FRONTEND_ORIGIN_REGEX, "https://codementor-ai-three-ashen.vercel.app"))
+        # Broad wildcard regex removed; explicit approved origins only
+        self.assertIsNone(FRONTEND_ORIGIN_REGEX)
+        self.assertIn("https://codementor-ai-three-ashen.vercel.app", FRONTEND_ORIGINS)
+        self.assertNotIn("https://evil-attacker.vercel.app", FRONTEND_ORIGINS)
+
+        # Preflight from an untrusted Vercel origin must NOT receive Access-Control-Allow-Origin
+        preflight = self.client.options(
+            "/api/health",
+            headers={
+                "Origin": "https://evil-attacker.vercel.app",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        self.assertIsNone(preflight.headers.get("access-control-allow-origin"))
 
         # "reset" must not falsely satisfy keyword "set"
         ev = main_mod.ai_engine.evaluate_interview_answer(
@@ -365,6 +374,29 @@ class FinalSecurityAuditTest(unittest.TestCase):
             user_answer="I would reset the counter variable.",
         )
         self.assertFalse(any("set" in s.lower().split() for s in ev.get("strengths", [])))
+
+    def test_demo_account_protected_against_abuse(self) -> None:
+        # Demo login blocked when ALLOW_DEMO_LOGIN=false
+        with patch.object(main_mod, "ALLOW_DEMO_LOGIN", False):
+            r = self.client.post("/api/auth/signin", json={"email": "student@codementor.ai", "password": "demo1234"})
+            self.assertEqual(r.status_code, 403)
+
+        # Even when demo token exists, mutating demo profile/password/deleting account is forbidden
+        demo_tok = auth_mod.create_token("demo-student", "student@codementor.ai")
+        demo_hdr = {"Authorization": f"Bearer {demo_tok}"}
+        self.assertEqual(
+            self.client.patch("/api/auth/profile", headers=demo_hdr, json={"full_name": "Hacked"}).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/auth/change-password",
+                headers=demo_hdr,
+                json={"current_password": "demo1234", "new_password": "NewStrongPass123!"},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(self.client.delete("/api/auth/account", headers=demo_hdr).status_code, 400)
 
 
 if __name__ == "__main__":

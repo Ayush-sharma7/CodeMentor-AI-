@@ -27,11 +27,12 @@ from .auth import (
     verify_token,
 )
 from .metrics import metrics
-from .middleware import ProductionMiddleware, resolve_client_ip
+from .middleware import ProductionMiddleware, configure_rate_limit_store, resolve_client_ip
 from .config import (
     ADMIN_API_KEY,
     ADMIN_EMAILS,
     AI_PROVIDER,
+    ALLOW_DEMO_LOGIN,
     AUTH_SECRET_CONFIGURED,
     FRONTEND_ORIGIN_REGEX,
     FRONTEND_ORIGINS,
@@ -109,8 +110,9 @@ else:
     db = LocalDatabase()
     ACTIVE_DB_PROVIDER = "sqlite"
 
-# Wire persistent shared session revocation store across instances
+# Wire persistent shared session revocation and rate-limit stores across instances
 configure_revocation_store(db)
+configure_rate_limit_store(db)
 
 rag = LocalRAGEngine(KNOWLEDGE_BASE_DIR, writable_dir=WRITABLE_KB_DIR)
 recommender = ProblemRecommender()
@@ -350,6 +352,10 @@ def signup(req: SignUpRequest) -> Dict[str, Any]:
 
 @app.post("/api/auth/signin")
 def signin(req: SignInRequest) -> Dict[str, Any]:
+    norm_email = req.email.strip().lower()
+    if norm_email == "student@codementor.ai" and not ALLOW_DEMO_LOGIN:
+        metrics.record_audit("signin", req.email, "blocked", "demo login disabled")
+        raise HTTPException(status_code=403, detail="Demo account login is disabled in this environment.")
     user = db.authenticate_user(req.email, req.password)
     if not user:
         metrics.record_audit("signin", req.email, "failed", "invalid credentials")
@@ -374,6 +380,8 @@ def update_profile(
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     user_id = _require_user_id(authorization)
+    if user_id == "demo-student" or user_id == "00000000-0000-0000-0000-000000000001":
+        raise HTTPException(status_code=403, detail="The public demo account profile cannot be modified.")
     try:
         user = db.update_user_profile(
             user_id=user_id,
@@ -401,6 +409,8 @@ def change_password(
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     user_id = _require_user_id(authorization)
+    if user_id == "demo-student" or user_id == "00000000-0000-0000-0000-000000000001":
+        raise HTTPException(status_code=403, detail="The public demo account password cannot be changed.")
     pwd_err = validate_password_policy(req.new_password)
     if pwd_err:
         raise HTTPException(status_code=400, detail=pwd_err)
@@ -427,7 +437,37 @@ def delete_account(authorization: Optional[str] = Header(default=None)) -> Dict[
     return {"status": "deleted"}
 
 
-# ── Health & Meta ───────────────────────────────────────────────────────────
+# ── Health & Meta (Separated Public Liveness & Readiness Probes) ────────────
+@app.get("/api/health/live")
+def health_live() -> Dict[str, str]:
+    """Public liveness probe — minimal response, zero internal config leakage."""
+    return {"status": "ok"}
+
+
+@app.get("/api/health/ready")
+def health_ready():
+    """Readiness probe — verifies DB health, seed state, and required isolation."""
+    sb = get_sandbox_info()
+    db_healthy = True
+    try:
+        db.health_check()
+    except Exception:
+        db_healthy = False
+        metrics.record_db_error()
+    seed_ok = bool(getattr(db, "seed_status", {"ok": True}).get("ok", True))
+    sandbox_ready = (not REQUIRE_ISOLATED_SANDBOX) or bool(sb["is_hard_isolated"])
+    ready = db_healthy and seed_ok and sandbox_ready
+    payload = {
+        "status": "ready" if ready else "not_ready",
+        "checks": {
+            "database": "ok" if db_healthy else "error",
+            "seed": "ok" if seed_ok else "error",
+            "sandbox": "ok" if sandbox_ready else "not_isolated",
+        },
+    }
+    return JSONResponse(status_code=200 if ready else 503, content=payload)
+
+
 @app.get("/api/health")
 def health() -> Dict[str, Any]:
     sb = get_sandbox_info()
