@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import json
+import logging
 import os
 import re
 import secrets
@@ -29,6 +30,8 @@ from .config import (
     SANDBOX_QUEUE_TIMEOUT_SECONDS,
     SANDBOX_TIMEOUT_SECONDS,
 )
+
+logger = logging.getLogger("codementor.sandbox")
 
 _SANDBOX_SEMAPHORE = threading.BoundedSemaphore(max(1, SANDBOX_MAX_CONCURRENCY))
 
@@ -113,13 +116,13 @@ def _read_stream_bounded(
             if total_read >= max_kill_bytes:
                 overflow_event.set()
                 break
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Sandbox stream reader stopped: %s", exc)
     finally:
         try:
             pipe.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Sandbox pipe close failed: %s", exc)
 
 
 def reset_docker_probe_cache() -> None:
@@ -206,7 +209,7 @@ def _format_error_summary(stderr: str) -> str:
     text = (stderr or "").strip()
     if not text:
         return ""
-    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
     last_line = lines[-1]
     line_match = re.search(r"line\s+(\d+)", text)
     if line_match and "line " not in last_line.lower():
@@ -321,8 +324,8 @@ def _run_remote(code: str, stdin_data: str = "") -> Dict[str, Any]:
         if resp is not None:
             try:
                 resp.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Remote sandbox response close failed: %s", exc)
 
 
 def _run_subprocess(script_path: Path, stdin_data: str = "") -> Dict[str, Any]:
@@ -349,7 +352,7 @@ def _run_subprocess(script_path: Path, stdin_data: str = "") -> Dict[str, Any]:
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges:true",
             "--tmpfs",
-            "/tmp:noexec,nosuid,size=16m",
+            "/tmp:noexec,nosuid,size=16m",  # noqa: S108 - isolated container tmpfs mount with noexec,nosuid
             "-v",
             f"{script_path.parent}:/work:ro",
             SANDBOX_DOCKER_IMAGE,

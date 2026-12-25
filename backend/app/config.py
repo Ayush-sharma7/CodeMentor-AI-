@@ -78,9 +78,9 @@ _default_kb = (
     else BACKEND_DIR / "knowledge_base"
 )
 KNOWLEDGE_BASE_DIR = Path(os.getenv("KNOWLEDGE_BASE_DIR", str(_default_kb)))
-WRITABLE_KB_DIR = Path("/tmp/knowledge_base") if IS_VERCEL else KNOWLEDGE_BASE_DIR
+WRITABLE_KB_DIR = Path("/tmp/knowledge_base") if IS_VERCEL else KNOWLEDGE_BASE_DIR  # noqa: S108 - Vercel only allows writes under /tmp
 
-_default_db = Path("/tmp/codementor.db") if IS_VERCEL else (BACKEND_DIR / "codementor.db")
+_default_db = Path("/tmp/codementor.db") if IS_VERCEL else (BACKEND_DIR / "codementor.db")  # noqa: S108 - Vercel only allows writes under /tmp
 SQLITE_DB_PATH = Path(os.getenv("SQLITE_DB_PATH", str(_default_db)))
 
 FRONTEND_ORIGINS = [

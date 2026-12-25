@@ -174,8 +174,8 @@ class SupabaseDatabase:
                 return self._sanitize_user(rpc_res[0])
             if isinstance(rpc_res, dict) and rpc_res.get("id"):
                 return self._sanitize_user(rpc_res)
-        except ValueError:
-            raise ValueError("An account with this email already exists.")
+        except ValueError as exc:
+            raise ValueError("An account with this email already exists.") from exc
         except Exception as rpc_exc:
             # If RPC function is not yet installed (404), fall back with compensating rollback
             logger.info("Atomic RPC unavailable (%s); using compensating transaction.", rpc_exc)
@@ -200,8 +200,8 @@ class SupabaseDatabase:
                     "created_at": now.isoformat(),
                 },
             )
-        except ValueError:
-            raise ValueError("An account with this email already exists.")
+        except ValueError as exc:
+            raise ValueError("An account with this email already exists.") from exc
 
         progress_rows = [
             {
@@ -546,8 +546,8 @@ class SupabaseDatabase:
         now = int(datetime.now(timezone.utc).timestamp())
         try:
             self._req("DELETE", "revoked_tokens", params={"expires_at": f"lt.{now}"}, prefer="return=minimal")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Expired revocation cleanup skipped: %s", exc)
         self._req(
             "POST",
             "revoked_tokens",

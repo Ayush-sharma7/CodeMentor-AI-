@@ -460,8 +460,12 @@ class LocalDatabase:
         if user_id == "demo-student":
             raise ValueError("The built-in demo account cannot be deleted.")
         with self._connect() as conn:
-            for tbl in ("submissions", "learning_progress", "quiz_results", "ai_history", "interview_sessions", "saved_snippets"):
-                conn.execute(f"DELETE FROM {tbl} WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM submissions WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM learning_progress WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM quiz_results WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM ai_history WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM interview_sessions WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM saved_snippets WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
             conn.commit()
 
@@ -900,11 +904,13 @@ class LocalDatabase:
             for offset in range(days - 1, -1, -1)
         }
         with self._connect() as conn:
-            for tbl, field in (("submissions", "submissions"), ("quiz_results", "quizzes"), ("ai_history", "ai_sessions")):
-                rows = conn.execute(
-                    f"SELECT substr(created_at, 1, 10) AS d, COUNT(*) AS c FROM {tbl} WHERE user_id = ? GROUP BY d",
-                    (user_id,),
-                ).fetchall()
+            queries = (
+                ("SELECT substr(created_at, 1, 10) AS d, COUNT(*) AS c FROM submissions WHERE user_id = ? GROUP BY d", "submissions"),
+                ("SELECT substr(created_at, 1, 10) AS d, COUNT(*) AS c FROM quiz_results WHERE user_id = ? GROUP BY d", "quizzes"),
+                ("SELECT substr(created_at, 1, 10) AS d, COUNT(*) AS c FROM ai_history WHERE user_id = ? GROUP BY d", "ai_sessions"),
+            )
+            for sql, field in queries:
+                rows = conn.execute(sql, (user_id,)).fetchall()
                 for r in rows:
                     if r["d"] in buckets:
                         buckets[r["d"]][field] += int(r["c"])

@@ -54,8 +54,8 @@ def reset_rate_limits(clear_store: bool = True) -> None:
     if clear_store and _RATE_LIMIT_STORE is not None and hasattr(_RATE_LIMIT_STORE, "clear_rate_limits"):
         try:
             _RATE_LIMIT_STORE.clear_rate_limits()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Rate limit store reset skipped: %s", exc)
 
 
 def _parse_ip(raw: str) -> str | None:

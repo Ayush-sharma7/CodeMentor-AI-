@@ -217,8 +217,8 @@ def _explain_python_line(line: str, line_no: int) -> Dict[str, Any]:
 
 def analyze_code(code: str, language: str = "python") -> Dict[str, Any]:
     lines = code.splitlines()
-    non_empty_lines = [l for l in lines if l.strip() and not l.strip().startswith("#")]
-    line_explanations = [_explain_python_line(l, i + 1) for i, l in enumerate(lines) if l.strip()]
+    non_empty_lines = [line for line in lines if line.strip() and not line.strip().startswith("#")]
+    line_explanations = [_explain_python_line(line, i + 1) for i, line in enumerate(lines) if line.strip()]
 
     findings: List[Dict[str, Any]] = []
     syntax_error: Dict[str, Any] | None = None

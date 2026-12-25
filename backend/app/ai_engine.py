@@ -7,8 +7,6 @@ import time
 import warnings
 from typing import Any, Dict, List
 
-logger = logging.getLogger("codementor.ai")
-
 from .ai_guards import (
     detect_prompt_injection,
     fence_untrusted,
@@ -20,6 +18,8 @@ from .config import GEMINI_API_KEY, GEMINI_MODEL
 from .dsa_data import QUIZ_BANK
 from .learning_bank import EXTRA_QUIZ_QUESTIONS, INTERVIEW_BANK
 from .rag import LocalRAGEngine
+
+logger = logging.getLogger("codementor.ai")
 
 _GENAI_V2 = False
 _GENAI_AVAILABLE = False
@@ -797,7 +797,8 @@ class AIMentorEngine:
                 if parsed and isinstance(parsed.get("score"), (int, float)):
                     score = max(0, min(100, int(parsed["score"])))
                     verdict = parsed.get("verdict") if parsed.get("verdict") in ("Strong", "Good", "Needs Work") else ("Strong" if score >= 75 else ("Good" if score >= 48 else "Needs Work"))
-                    to_str_list = lambda v: [str(x).strip()[:300] for x in v if isinstance(x, str) and x.strip()][:5] if isinstance(v, list) else []
+                    def to_str_list(v):
+                        return [str(x).strip()[:300] for x in v if isinstance(x, str) and x.strip()][:5] if isinstance(v, list) else []
                     return {
                         "score": score,
                         "verdict": verdict,

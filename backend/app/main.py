@@ -44,7 +44,6 @@ from .config import (
     MAX_PROMPT_CHARS,
     REQUIRE_ISOLATED_SANDBOX,
     REQUIRE_PERSISTENT_DB,
-    SANDBOX_MODE,
     SUPABASE_CONFIGURED,
     SUPPORTED_LANGUAGES,
     WRITABLE_KB_DIR,
@@ -346,7 +345,7 @@ def signup(req: SignUpRequest) -> Dict[str, Any]:
             skill_level=req.skill_level,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     token = create_token(user["id"], user["email"])
     metrics.record_audit("signup", user["email"], "ok")
     return {"token": token, "user": user}
@@ -393,7 +392,7 @@ def update_profile(
             bio=req.bio,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"user": user}
 
 
@@ -419,9 +418,9 @@ def change_password(
     try:
         db.change_password(user_id, req.current_password, req.new_password)
     except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     invalidate_user_sessions(user_id)
     metrics.record_audit("change_password", user_id, "ok")
     return {"status": "password_updated"}
@@ -433,7 +432,7 @@ def delete_account(authorization: Optional[str] = Header(default=None)) -> Dict[
     try:
         db.delete_user(user_id)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     invalidate_user_sessions(user_id)
     metrics.record_audit("delete_account", user_id, "ok")
     return {"status": "deleted"}
@@ -640,8 +639,8 @@ def stream_assistant(
                 if '"type": "done"' in event:
                     try:
                         final_result = _json.loads(event.removeprefix("data: ").strip()).get("result")
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        _logging.getLogger("codementor.ai").debug("Could not parse SSE done event: %s", exc)
                     if final_result and user_id:
                         try:
                             db.record_ai_history(
@@ -802,7 +801,7 @@ def export_progress_report(
     u = summary["user"]
     st = summary["stats"]
     lines = [
-        f"# CodeMentor AI — Learning Progress Report",
+        "# CodeMentor AI — Learning Progress Report",
         f"**Learner:** {u.get('full_name')} ({u.get('skill_level')})",
         f"**Goal:** {u.get('goal') or 'Master Python & DSA'}",
         "",
