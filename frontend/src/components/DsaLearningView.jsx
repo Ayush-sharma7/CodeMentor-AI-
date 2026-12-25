@@ -27,10 +27,17 @@ export default function DsaLearningView({ initialProblemId, onSolveInPlayground,
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState(null)
   const [showSolution, setShowSolution] = useState(false)
+  const [loadingList, setLoadingList] = useState(true)
+  const [loadError, setLoadError] = useState('')
 
   useEffect(() => {
-    api.topics().then((r) => setTopics(r.topics || [])).catch(() => {})
-    api.problems().then((r) => setProblems(r.problems || [])).catch(() => {})
+    Promise.all([api.topics(), api.problems()])
+      .then(([tRes, pRes]) => {
+        setTopics(tRes.topics || [])
+        setProblems(pRes.problems || [])
+      })
+      .catch((err) => setLoadError(err?.message || 'Could not load DSA problems.'))
+      .finally(() => setLoadingList(false))
   }, [])
 
   useEffect(() => {
@@ -65,7 +72,7 @@ export default function DsaLearningView({ initialProblemId, onSolveInPlayground,
 
   return (
     <div className="space-y-5">
-      {/* 10 DSA Topics Roadmap Grid */}
+      {/* 11 DSA Topics Roadmap Grid */}
       <div className="glass-card rounded-2xl p-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-3">
           <div className="flex items-center gap-2">
@@ -115,7 +122,7 @@ export default function DsaLearningView({ initialProblemId, onSolveInPlayground,
             >
               <span>{t.name}</span>
               <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-800 text-cyan-300">
-                {Math.round(t.mastery_score)}%
+                {t.problems_solved}/{t.problem_count} • {Math.round(t.mastery_score)}%
               </span>
             </button>
           ))}
@@ -180,7 +187,13 @@ export default function DsaLearningView({ initialProblemId, onSolveInPlayground,
               ))}
             </div>
           </div>
-          {problems.length === 0 && (
+          {loadingList && (
+            <p className="text-xs text-slate-400 py-8 text-center">Loading DSA problems…</p>
+          )}
+          {!loadingList && loadError && (
+            <p className="text-xs text-rose-300 py-6 text-center px-2">{loadError}</p>
+          )}
+          {!loadingList && !loadError && problems.length === 0 && (
             <p className="text-xs text-slate-500 py-8 text-center">No problems match these filters.</p>
           )}
           {problems.map((p) => {

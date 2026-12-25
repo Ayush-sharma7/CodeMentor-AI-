@@ -23,7 +23,16 @@ SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
 SUPABASE_CONFIGURED = bool(SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY)
 REQUIRE_PERSISTENT_DB = os.getenv("REQUIRE_PERSISTENT_DB", "false").strip().lower() == "true"
 
-AUTH_SECRET_CONFIGURED = bool(os.getenv("AUTH_SECRET", "").strip())
+AUTH_SECRET = os.getenv("AUTH_SECRET", "").strip()
+AUTH_SECRET_CONFIGURED = bool(AUTH_SECRET)
+MIN_AUTH_SECRET_LENGTH = 32
+
+ADMIN_API_KEY = os.getenv("ADMIN_API_KEY", "").strip()
+ADMIN_EMAILS = {
+    email.strip().lower()
+    for email in os.getenv("ADMIN_EMAILS", "").split(",")
+    if email.strip()
+}
 
 # Code Execution Sandbox: "local" (AST-guarded subprocess), "docker", or "remote"
 SANDBOX_MODE = os.getenv("SANDBOX_MODE", "local").strip().lower()
@@ -41,6 +50,8 @@ AI_DAILY_TOKEN_QUOTA = int(os.getenv("AI_DAILY_TOKEN_QUOTA", "50000"))
 
 MAX_CODE_CHARS = int(os.getenv("MAX_CODE_CHARS", "20000"))
 MAX_PROMPT_CHARS = int(os.getenv("MAX_PROMPT_CHARS", "4000"))
+MAX_REQUEST_BYTES = int(os.getenv("MAX_REQUEST_BYTES", "1048576"))
+MAX_KNOWLEDGE_BYTES = int(os.getenv("MAX_KNOWLEDGE_BYTES", "100000"))
 
 _default_kb = (
     PROJECT_ROOT / "knowledge_base"
@@ -67,3 +78,33 @@ FRONTEND_ORIGIN_REGEX = os.getenv("FRONTEND_ORIGIN_REGEX", r"https://.*\.vercel\
 AI_PROVIDER = "gemini" if GEMINI_API_KEY else "demo"
 DB_PROVIDER = "supabase" if SUPABASE_CONFIGURED else "sqlite"
 SUPPORTED_LANGUAGES = ["python"]
+
+
+def validate_production_config() -> None:
+    """Fail closed at startup when critical production settings are missing or insecure."""
+    if not IS_PRODUCTION:
+        return
+
+    errors = []
+    if not REQUIRE_PERSISTENT_DB:
+        errors.append("REQUIRE_PERSISTENT_DB must be 'true' in production.")
+    if not SUPABASE_CONFIGURED:
+        errors.append("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set in production.")
+    if not REQUIRE_ISOLATED_SANDBOX:
+        errors.append("REQUIRE_ISOLATED_SANDBOX must be 'true' in production.")
+    if SANDBOX_MODE not in ("docker", "remote"):
+        errors.append("SANDBOX_MODE must be 'docker' or 'remote' in production.")
+    if SANDBOX_MODE == "remote" and not REMOTE_SANDBOX_URL:
+        errors.append("REMOTE_SANDBOX_URL must be set when SANDBOX_MODE='remote'.")
+    if not AUTH_SECRET:
+        errors.append("AUTH_SECRET must be set in production.")
+    elif len(AUTH_SECRET) < MIN_AUTH_SECRET_LENGTH or AUTH_SECRET.startswith("replace-with-"):
+        errors.append(
+            f"AUTH_SECRET must be a stable random secret of at least {MIN_AUTH_SECRET_LENGTH} characters."
+        )
+
+    if errors:
+        raise RuntimeError(
+            "Invalid production configuration — refusing to start with insecure defaults:\n- "
+            + "\n- ".join(errors)
+        )

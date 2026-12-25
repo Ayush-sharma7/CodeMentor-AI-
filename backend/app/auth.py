@@ -4,26 +4,55 @@ import base64
 import hashlib
 import hmac
 import json
-import logging
 import os
 import secrets
+import threading
 import time
 from typing import Any, Dict, Optional
 
-logger = logging.getLogger("codementor.auth")
-
 TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7  # 7 days
-_raw_secret = os.getenv("AUTH_SECRET", "").strip()
-if not _raw_secret:
-    if os.getenv("VERCEL") or os.getenv("ENV", "").lower() == "production":
-        logger.warning(
-            "AUTH_SECRET is not set in production; using ephemeral process secret. "
-            "Set AUTH_SECRET in environment variables for stable sessions."
+_MIN_PROD_SECRET_LEN = 32
+
+
+def _load_auth_secret() -> bytes:
+    raw_secret = os.getenv("AUTH_SECRET", "").strip()
+    is_prod = bool(os.getenv("VERCEL", "").strip()) or os.getenv("ENV", "").strip().lower() == "production"
+    if not raw_secret:
+        if is_prod:
+            raise RuntimeError(
+                "AUTH_SECRET must be set in production. Refusing to generate an ephemeral process secret."
+            )
+        raw_secret = "codementor-ai-local-dev-only-secret"
+    elif is_prod and (len(raw_secret) < _MIN_PROD_SECRET_LEN or raw_secret.startswith("replace-with-")):
+        raise RuntimeError(
+            f"AUTH_SECRET must be at least {_MIN_PROD_SECRET_LEN} characters and not a placeholder in production."
         )
-        _raw_secret = secrets.token_hex(32)
-    else:
-        _raw_secret = "codementor-ai-local-dev-only-secret"
-_AUTH_SECRET = _raw_secret.encode("utf-8")
+    return raw_secret.encode("utf-8")
+
+
+_AUTH_SECRET = _load_auth_secret()
+
+# In-memory revocation store (best-effort per process; bounded & auto-pruned)
+_REVOKED_LOCK = threading.Lock()
+_REVOKED_JTIS: Dict[str, int] = {}
+_USER_INVALID_BEFORE: Dict[str, int] = {}
+
+
+def reset_revocations() -> None:
+    """Clear revocation stores (used in automated tests)."""
+    with _REVOKED_LOCK:
+        _REVOKED_JTIS.clear()
+        _USER_INVALID_BEFORE.clear()
+
+
+def _prune_revocations(now: int) -> None:
+    expired = [jti for jti, exp in _REVOKED_JTIS.items() if exp < now]
+    for jti in expired:
+        del _REVOKED_JTIS[jti]
+    if len(_REVOKED_JTIS) > 10000:
+        # Drop oldest entries if store exceeds bound
+        for jti in list(_REVOKED_JTIS.keys())[:2000]:
+            del _REVOKED_JTIS[jti]
 
 
 def hash_password(password: str, salt: str | None = None) -> str:
@@ -61,16 +90,18 @@ def _b64url_decode(s: str) -> bytes:
     return base64.urlsafe_b64decode(s + pad)
 
 
-def create_token(user_id: str, email: str) -> str:
-    """Create a stateless HMAC-SHA256 signed session token (serverless-safe)."""
+def create_token(user_id: str, email: str, ttl_seconds: int = TOKEN_TTL_SECONDS) -> str:
+    """Create a stateless HMAC-SHA256 signed session token with unique jti."""
+    now = int(time.time())
     header = _b64url_encode(json.dumps({"alg": "HS256", "typ": "CMT"}).encode("utf-8"))
     payload = _b64url_encode(
         json.dumps(
             {
                 "sub": user_id,
                 "email": email,
-                "iat": int(time.time()),
-                "exp": int(time.time()) + TOKEN_TTL_SECONDS,
+                "jti": secrets.token_hex(12),
+                "iat": now,
+                "exp": now + ttl_seconds,
             }
         ).encode("utf-8")
     )
@@ -80,19 +111,60 @@ def create_token(user_id: str, email: str) -> str:
 
 
 def verify_token(token: str) -> Optional[Dict[str, Any]]:
-    """Verify HMAC signature and expiry. Returns payload dict or None."""
+    """Verify HMAC signature, header, expiry, and revocation status. Returns payload dict or None."""
     try:
         parts = token.strip().split(".")
         if len(parts) != 3:
             return None
-        header, payload, sig = parts
-        signing_input = f"{header}.{payload}".encode("ascii")
+        header_b64, payload_b64, sig = parts
+        signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
         expected_sig = _b64url_encode(hmac.new(_AUTH_SECRET, signing_input, hashlib.sha256).digest())
         if not hmac.compare_digest(sig, expected_sig):
             return None
-        data = json.loads(_b64url_decode(payload).decode("utf-8"))
-        if int(data.get("exp", 0)) < int(time.time()):
+
+        hdr = json.loads(_b64url_decode(header_b64).decode("utf-8"))
+        if hdr.get("alg") != "HS256" or hdr.get("typ") != "CMT":
             return None
+
+        data = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+        now = int(time.time())
+        sub = str(data.get("sub") or "")
+        if not sub:
+            return None
+        exp = int(data.get("exp", 0))
+        iat = int(data.get("iat", 0))
+        if exp <= now:
+            return None
+        jti = str(data.get("jti") or "")
+
+        with _REVOKED_LOCK:
+            _prune_revocations(now)
+            if jti and jti in _REVOKED_JTIS:
+                return None
+            invalid_before = _USER_INVALID_BEFORE.get(sub)
+            if invalid_before is not None and iat <= invalid_before:
+                return None
         return data
     except Exception:
         return None
+
+
+def revoke_token(token: str) -> bool:
+    """Revoke a specific valid token immediately (used on signout)."""
+    data = verify_token(token)
+    if not data:
+        return False
+    jti = str(data.get("jti") or "")
+    exp = int(data.get("exp", int(time.time()) + TOKEN_TTL_SECONDS))
+    if not jti:
+        return False
+    with _REVOKED_LOCK:
+        _REVOKED_JTIS[jti] = exp
+    return True
+
+
+def invalidate_user_sessions(user_id: str) -> None:
+    """Invalidate all tokens issued at or before now for a user (password change / account delete)."""
+    now = int(time.time())
+    with _REVOKED_LOCK:
+        _USER_INVALID_BEFORE[user_id] = now

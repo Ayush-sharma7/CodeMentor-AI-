@@ -62,9 +62,17 @@ class MetricsCollector:
         with self._lock:
             self.db_errors_total += 1
 
+    def _redact_actor(self, actor: str) -> str:
+        text = (actor or "anonymous").strip()
+        if "@" in text:
+            local, domain = text.split("@", 1)
+            prefix = local[:2] if len(local) > 2 else local[:1]
+            return f"{prefix}***@{domain}"[:64]
+        return text[:64]
+
     def record_audit(self, event: str, actor: str, outcome: str = "ok", detail: str = "") -> None:
-        """Record security audit events without passwords, tokens, or API keys."""
-        safe_actor = (actor or "anonymous")[:64]
+        """Record security audit events without passwords, tokens, API keys, or raw emails."""
+        safe_actor = self._redact_actor(actor)
         safe_detail = detail[:140]
         entry = {
             "ts": round(time.time(), 3),

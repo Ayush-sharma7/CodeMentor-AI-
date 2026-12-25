@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import hmac
+import re
+import time as _time
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 # pyrefly: ignore[missing-import]
@@ -11,16 +15,19 @@ from pydantic import BaseModel, Field
 from .ai_engine import AIMentorEngine
 from .ai_guards import user_quota
 from .analyzer import analyze_code
-from .auth import create_token, verify_token
+from .auth import create_token, invalidate_user_sessions, revoke_token, verify_token
 from .metrics import metrics
 from .middleware import ProductionMiddleware
 from .config import (
+    ADMIN_API_KEY,
+    ADMIN_EMAILS,
     AI_PROVIDER,
     AUTH_SECRET_CONFIGURED,
     FRONTEND_ORIGIN_REGEX,
     FRONTEND_ORIGINS,
     KNOWLEDGE_BASE_DIR,
     MAX_CODE_CHARS,
+    MAX_KNOWLEDGE_BYTES,
     MAX_PROMPT_CHARS,
     REQUIRE_ISOLATED_SANDBOX,
     REQUIRE_PERSISTENT_DB,
@@ -28,6 +35,7 @@ from .config import (
     SUPABASE_CONFIGURED,
     SUPPORTED_LANGUAGES,
     WRITABLE_KB_DIR,
+    validate_production_config,
 )
 from .db import LocalDatabase
 from .dsa_data import DEMO_SNIPPETS, DSA_TOPICS, QUIZ_BANK
@@ -56,6 +64,9 @@ app.add_middleware(
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"detail": "Internal server error."})
+
+# Enforce mandatory production security settings before initializing DB/services
+validate_production_config()
 
 # Initialize database (never report Supabase active unless actually connected;
 # never silently fall back to SQLite when REQUIRE_PERSISTENT_DB=true)
@@ -186,23 +197,118 @@ class ChatRequest(BaseModel):
     history: List[Dict[str, str]] = []
 
 
-def _get_optional_user_id(authorization: Optional[str]) -> str:
-    if authorization and authorization.lower().startswith("bearer "):
-        token = authorization.split(" ", 1)[1].strip()
-        payload = verify_token(token)
-        if payload and payload.get("sub"):
-            return str(payload["sub"])
-    return "demo-student"
-
-
-def _require_user_id(authorization: Optional[str]) -> str:
-    if not authorization or not authorization.lower().startswith("bearer "):
-        raise HTTPException(status_code=401, detail="Authentication required. Please sign in.")
+def _extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
+    if not authorization:
+        return None
+    if not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Malformed Authorization header. Expected 'Bearer <token>'.")
     token = authorization.split(" ", 1)[1].strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="Empty authentication token.")
+    return token
+
+
+def _get_auth_user_id_or_none(authorization: Optional[str]) -> Optional[str]:
+    """Return authenticated user_id, None if anonymous, or raise 401 if token is invalid/expired/revoked.
+
+    NEVER silently converts missing or invalid credentials into demo-student.
+    """
+    token = _extract_bearer_token(authorization)
+    if token is None:
+        return None
     payload = verify_token(token)
     if not payload or not payload.get("sub"):
         raise HTTPException(status_code=401, detail="Invalid or expired session. Please sign in again.")
     return str(payload["sub"])
+
+
+def _require_user_id(authorization: Optional[str]) -> str:
+    user_id = _get_auth_user_id_or_none(authorization)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Authentication required. Please sign in.")
+    return user_id
+
+
+def _require_admin(
+    authorization: Optional[str] = None,
+    x_admin_key: Optional[str] = None,
+) -> str:
+    """Require either a valid X-Admin-Key or an authenticated user listed in ADMIN_EMAILS."""
+    if x_admin_key:
+        if ADMIN_API_KEY and hmac.compare_digest(x_admin_key.strip(), ADMIN_API_KEY):
+            return "admin-key"
+        raise HTTPException(status_code=403, detail="Invalid administrator credentials.")
+
+    if authorization:
+        user_id = _require_user_id(authorization)
+        user = db.get_user(user_id)
+        email = str(user.get("email") or "").strip().lower()
+        if ADMIN_EMAILS and email in ADMIN_EMAILS:
+            return user_id
+        raise HTTPException(status_code=403, detail="Administrator privileges required.")
+
+    raise HTTPException(status_code=401, detail="Administrator authentication required.")
+
+
+def _guest_progress() -> List[Dict[str, Any]]:
+    return [
+        {
+            "topic": t["name"],
+            "problems_attempted": 0,
+            "problems_solved": 0,
+            "quiz_accuracy": 0.0,
+            "mastery_score": 0.0,
+            "last_practiced_at": "",
+        }
+        for t in DSA_TOPICS
+    ]
+
+
+def _build_guest_dashboard() -> Dict[str, Any]:
+    progress = _guest_progress()
+    rec = recommender.recommend_next(progress, 0.0)
+    return {
+        "is_authenticated": False,
+        "user": {
+            "id": "guest",
+            "email": "",
+            "full_name": "Guest Learner",
+            "skill_level": "Beginner",
+            "goal": "Sign in to save your progress, snippets, and quiz history",
+            "bio": "",
+            "current_streak": 0,
+            "best_streak": 0,
+        },
+        "stats": {
+            "total_problems_solved": 0,
+            "total_problems_attempted": 0,
+            "coding_accuracy": 0.0,
+            "quizzes_completed": 0,
+            "quiz_accuracy": 0.0,
+            "interviews_completed": 0,
+            "snippets_count": 0,
+            "overall_progress": 0.0,
+            "current_streak": 0,
+            "best_streak": 0,
+            "ai_sessions": 0,
+        },
+        "progress": progress,
+        "recently_studied_topics": [],
+        "activity_chart": [],
+        "recent_submissions": [],
+        "quiz_results": [],
+        "recommendation": rec,
+        "ai_history": [],
+        "rag_documents": rag.list_documents(),
+    }
+
+
+def _quota_subject(request: Request, user_id: Optional[str]) -> str:
+    if user_id:
+        return f"user:{user_id}"
+    forwarded = request.headers.get("x-forwarded-for", "").strip()
+    ip = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "unknown")
+    return f"anon:{ip}"
 
 
 # ── Authentication & Profile ────────────────────────────────────────────────
@@ -261,7 +367,10 @@ def update_profile(
 
 
 @app.post("/api/auth/signout")
-def signout() -> Dict[str, Any]:
+def signout(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization.split(" ", 1)[1].strip()
+        revoke_token(token)
     return {"status": "signed_out"}
 
 
@@ -277,6 +386,7 @@ def change_password(
         raise HTTPException(status_code=403, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    invalidate_user_sessions(user_id)
     metrics.record_audit("change_password", user_id, "ok")
     return {"status": "password_updated"}
 
@@ -288,6 +398,7 @@ def delete_account(authorization: Optional[str] = Header(default=None)) -> Dict[
         db.delete_user(user_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    invalidate_user_sessions(user_id)
     metrics.record_audit("delete_account", user_id, "ok")
     return {"status": "deleted"}
 
@@ -302,6 +413,7 @@ def health() -> Dict[str, Any]:
     except Exception:
         db_healthy = False
         metrics.record_db_error()
+    seed_status = getattr(db, "seed_status", {"ok": True})
     return {
         "status": "ok" if db_healthy else "degraded",
         "service": "CodeMentor AI",
@@ -309,9 +421,11 @@ def health() -> Dict[str, Any]:
         "ai_provider": AI_PROVIDER,
         "db_provider": ACTIVE_DB_PROVIDER,
         "db_healthy": db_healthy,
+        "db_seed_ok": bool(seed_status.get("ok", True)),
         "db_table_count": 9,
         "supabase_configured": SUPABASE_CONFIGURED,
         "auth_secret_configured": AUTH_SECRET_CONFIGURED,
+        "admin_configured": bool(ADMIN_API_KEY or ADMIN_EMAILS),
         "sandbox_mode": sb["mode"],
         "sandbox_isolated": sb["is_hard_isolated"],
         "require_isolated_sandbox": REQUIRE_ISOLATED_SANDBOX,
@@ -323,7 +437,11 @@ def health() -> Dict[str, Any]:
 
 
 @app.get("/api/metrics")
-def get_metrics() -> Dict[str, Any]:
+def get_metrics(
+    authorization: Optional[str] = Header(default=None),
+    x_admin_key: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    _require_admin(authorization=authorization, x_admin_key=x_admin_key)
     return metrics.snapshot()
 
 
@@ -335,8 +453,11 @@ def get_presets() -> Dict[str, Any]:
 # ── Dashboard & Analytics ───────────────────────────────────────────────────
 @app.get("/api/dashboard")
 def get_dashboard(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-    user_id = _get_optional_user_id(authorization)
+    user_id = _get_auth_user_id_or_none(authorization)
+    if not user_id:
+        return _build_guest_dashboard()
     summary = db.get_dashboard_summary(user_id=user_id)
+    summary["is_authenticated"] = True
     rec = recommender.recommend_next(summary["progress"], summary["stats"]["coding_accuracy"])
     summary["recommendation"] = rec
     summary["ai_history"] = db.get_ai_history(limit=8, user_id=user_id)
@@ -348,14 +469,15 @@ def get_dashboard(authorization: Optional[str] = Header(default=None)) -> Dict[s
 @app.post("/api/assistant")
 def run_assistant(
     req: AssistantRequest,
+    request: Request,
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
-    user_id = _get_optional_user_id(authorization)
-    ok, quota_msg = user_quota.check(user_id)
+    user_id = _get_auth_user_id_or_none(authorization)
+    subject = _quota_subject(request, user_id)
+    ok, quota_msg = user_quota.check(subject)
     if not ok:
         metrics.record_ai_quota_block()
         raise HTTPException(status_code=429, detail=quota_msg)
-    import time as _time
     _t0 = _time.perf_counter()
     result = ai_engine.run(
         mode=req.mode,
@@ -367,34 +489,42 @@ def run_assistant(
     )
     _ms = round((_time.perf_counter() - _t0) * 1000, 1)
     _tok = result.get("usage", {}).get("total_tokens", 0)
-    user_quota.record(user_id, _tok)
+    user_quota.record(subject, _tok)
     metrics.record_ai(_ms, _tok, cache_hit=bool(result.get("cache_hit")))
-    db.record_ai_history(
-        mode=req.mode,
-        prompt_or_code=req.prompt if req.mode == "generate" else req.code,
-        language="python",
-        response={
-            "summary": result.get("summary", ""),
-            "hints": result.get("hints", []),
-        },
-        rag_sources=[
-            {"source": s["source"], "title": s["title"], "score": s["score"]}
-            for s in result.get("rag_sources", [])
-        ],
-        provider=result.get("provider", "demo"),
-        user_id=user_id,
-    )
+    if user_id:
+        db.record_ai_history(
+            mode=req.mode,
+            prompt_or_code=req.prompt if req.mode == "generate" else req.code,
+            language="python",
+            response={
+                "summary": result.get("summary", ""),
+                "hints": result.get("hints", []),
+            },
+            rag_sources=[
+                {"source": s["source"], "title": s["title"], "score": s["score"]}
+                for s in result.get("rag_sources", [])
+            ],
+            provider=result.get("provider", "demo"),
+            user_id=user_id,
+        )
     return result
 
 
 @app.post("/api/assistant/stream")
 def stream_assistant(
     req: AssistantRequest,
+    request: Request,
     authorization: Optional[str] = Header(default=None),
 ) -> StreamingResponse:
-    user_id = _get_optional_user_id(authorization)
+    user_id = _get_auth_user_id_or_none(authorization)
+    subject = _quota_subject(request, user_id)
+    ok, quota_msg = user_quota.check(subject)
+    if not ok:
+        metrics.record_ai_quota_block()
+        raise HTTPException(status_code=429, detail=quota_msg)
 
     def event_gen():
+        _t0 = _time.perf_counter()
         final_result = None
         for event in ai_engine.stream_run(
             mode=req.mode,
@@ -412,21 +542,26 @@ def stream_assistant(
                     pass
             yield event
         if final_result:
-            db.record_ai_history(
-                mode=req.mode,
-                prompt_or_code=req.prompt if req.mode == "generate" else req.code,
-                language="python",
-                response={
-                    "summary": final_result.get("summary", ""),
-                    "hints": final_result.get("hints", []),
-                },
-                rag_sources=[
-                    {"source": s["source"], "title": s["title"], "score": s["score"]}
-                    for s in final_result.get("rag_sources", [])
-                ],
-                provider=final_result.get("provider", "demo"),
-                user_id=user_id,
-            )
+            _ms = round((_time.perf_counter() - _t0) * 1000, 1)
+            _tok = final_result.get("usage", {}).get("total_tokens", 0)
+            user_quota.record(subject, _tok)
+            metrics.record_ai(_ms, _tok, cache_hit=bool(final_result.get("cache_hit")))
+            if user_id:
+                db.record_ai_history(
+                    mode=req.mode,
+                    prompt_or_code=req.prompt if req.mode == "generate" else req.code,
+                    language="python",
+                    response={
+                        "summary": final_result.get("summary", ""),
+                        "hints": final_result.get("hints", []),
+                    },
+                    rag_sources=[
+                        {"source": s["source"], "title": s["title"], "score": s["score"]}
+                        for s in final_result.get("rag_sources", [])
+                    ],
+                    provider=final_result.get("provider", "demo"),
+                    user_id=user_id,
+                )
 
     return StreamingResponse(event_gen(), media_type="text/event-stream")
 
@@ -437,13 +572,27 @@ def static_analyze(req: ExecuteRequest) -> Dict[str, Any]:
 
 
 @app.post("/api/chat")
-def follow_up_chat(req: ChatRequest) -> Dict[str, Any]:
-    return ai_engine.chat(
+def follow_up_chat(
+    req: ChatRequest,
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    user_id = _get_auth_user_id_or_none(authorization)
+    subject = _quota_subject(request, user_id)
+    ok, quota_msg = user_quota.check(subject)
+    if not ok:
+        metrics.record_ai_quota_block()
+        raise HTTPException(status_code=429, detail=quota_msg)
+    _t0 = _time.perf_counter()
+    res = ai_engine.chat(
         question=req.question,
         code=req.code,
         language=req.language,
         history=req.history,
     )
+    user_quota.record(subject, 120)
+    metrics.record_ai(round((_time.perf_counter() - _t0) * 1000, 1), 120, cache_hit=False)
+    return res
 
 
 @app.get("/api/assistant/history")
@@ -452,7 +601,7 @@ def assistant_history(
     q: str = Query(""),
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
-    user_id = _get_optional_user_id(authorization)
+    user_id = _require_user_id(authorization)
     return {"history": db.get_ai_history(limit=limit, user_id=user_id, query=q)}
 
 
@@ -463,7 +612,7 @@ def list_snippets(
     favorite: bool = Query(False),
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
-    user_id = _get_optional_user_id(authorization)
+    user_id = _require_user_id(authorization)
     return {"snippets": db.list_snippets(user_id=user_id, query=q, favorites_only=favorite)}
 
 
@@ -472,7 +621,7 @@ def create_snippet(
     req: SnippetCreateRequest,
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
-    user_id = _get_optional_user_id(authorization)
+    user_id = _require_user_id(authorization)
     snippet = db.create_snippet(
         user_id=user_id,
         title=req.title,
@@ -489,7 +638,7 @@ def toggle_snippet_favorite(
     snippet_id: str,
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
-    user_id = _get_optional_user_id(authorization)
+    user_id = _require_user_id(authorization)
     updated = db.toggle_snippet_favorite(user_id=user_id, snippet_id=snippet_id)
     if not updated:
         raise HTTPException(status_code=404, detail="Snippet not found.")
@@ -501,7 +650,7 @@ def delete_snippet(
     snippet_id: str,
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
-    user_id = _get_optional_user_id(authorization)
+    user_id = _require_user_id(authorization)
     ok = db.delete_snippet(user_id=user_id, snippet_id=snippet_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Snippet not found.")
@@ -514,7 +663,7 @@ def submit_feedback(
     req: FeedbackRequest,
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
-    user_id = _get_optional_user_id(authorization)
+    user_id = _get_auth_user_id_or_none(authorization)
     saved = db.record_feedback(
         user_id=user_id,
         category=req.category,
@@ -529,7 +678,7 @@ def export_progress_report(
     format: str = Query("markdown", pattern="^(markdown|json)$"),
     authorization: Optional[str] = Header(default=None),
 ):
-    user_id = _get_optional_user_id(authorization)
+    user_id = _require_user_id(authorization)
     summary = db.get_dashboard_summary(user_id=user_id)
     rec = recommender.recommend_next(summary["progress"], summary["stats"]["coding_accuracy"])
     if format == "json":
@@ -574,10 +723,33 @@ def list_knowledge() -> Dict[str, Any]:
 
 
 @app.post("/api/knowledge")
-def add_knowledge(req: KnowledgeUploadRequest) -> Dict[str, Any]:
-    if not req.content.strip():
+def add_knowledge(
+    req: KnowledgeUploadRequest,
+    authorization: Optional[str] = Header(default=None),
+    x_admin_key: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    actor = _require_admin(authorization=authorization, x_admin_key=x_admin_key)
+    raw_name = req.filename.strip()
+    if not raw_name or ".." in raw_name or "/" in raw_name or "\\" in raw_name:
+        raise HTTPException(status_code=400, detail="Invalid filename. Provide a simple .md or .txt filename.")
+    suffix = Path(raw_name).suffix.lower()
+    if suffix not in (".md", ".txt"):
+        raise HTTPException(status_code=400, detail="Only .md and .txt knowledge documents are allowed.")
+    content = req.content
+    if not content.strip():
         raise HTTPException(status_code=400, detail="Content cannot be empty.")
-    info = rag.add_document(req.filename, req.content)
+    if "\x00" in content:
+        raise HTTPException(status_code=400, detail="Binary content is not allowed.")
+    byte_len = len(content.encode("utf-8"))
+    if byte_len > MAX_KNOWLEDGE_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Document exceeds maximum size of {MAX_KNOWLEDGE_BYTES} bytes.",
+        )
+    if re.search(r"<\s*script\b", content, flags=re.IGNORECASE):
+        raise HTTPException(status_code=400, detail="Script tags are not permitted in knowledge documents.")
+    info = rag.add_document(raw_name, content)
+    metrics.record_audit("knowledge_upload", actor, "ok", f"source={info['source']} bytes={byte_len}")
     return {"status": "indexed", **info, "documents": rag.list_documents()}
 
 
@@ -589,8 +761,8 @@ def search_knowledge(q: str = Query(..., min_length=1), top_k: int = 3) -> Dict[
 # ── DSA Learning + Semantic Search ──────────────────────────────────────────
 @app.get("/api/dsa/topics")
 def list_topics(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-    user_id = _get_optional_user_id(authorization)
-    progress = {p["topic"]: p for p in db.get_progress(user_id=user_id)}
+    user_id = _get_auth_user_id_or_none(authorization)
+    progress = {p["topic"]: p for p in (db.get_progress(user_id=user_id) if user_id else [])}
     problems = db.list_problems()
     out = []
     for t in DSA_TOPICS:
@@ -614,8 +786,8 @@ def list_problems(
     difficulty: Optional[str] = None,
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
-    user_id = _get_optional_user_id(authorization)
-    status_map = db.get_problem_status_map(user_id=user_id)
+    user_id = _get_auth_user_id_or_none(authorization)
+    status_map = db.get_problem_status_map(user_id=user_id) if user_id else {}
     probs = db.list_problems(topic=topic, difficulty=difficulty)
     for p in probs:
         p["user_status"] = status_map.get(p["id"], "Todo")
@@ -645,7 +817,7 @@ def run_playground(
     req: ExecuteRequest,
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
-    user_id = _get_optional_user_id(authorization)
+    user_id = _get_auth_user_id_or_none(authorization)
     if req.language.lower() != "python":
         return {
             "status": "Error",
@@ -663,20 +835,25 @@ def run_playground(
         metrics.record_sandbox(failed=res["status"] in {"Error", "Timeout"})
         if res.get("http_status") in (429, 503):
             raise HTTPException(status_code=res["http_status"], detail=res["stderr"])
-        db.record_submission(
-            problem_id=prob["id"],
-            problem_title=prob["title"],
-            topic=prob["topic"],
-            language=req.language,
-            code=req.code,
-            status=res["status"],
-            passed_tests=res["passed"],
-            total_tests=res["total"],
-            runtime_ms=res["runtime_ms"],
-            stdout=res["stdout"],
-            stderr=res["stderr"],
-            user_id=user_id,
-        )
+        # Only persist graded submissions for authenticated users (never mutate shared demo account)
+        if user_id:
+            db.record_submission(
+                problem_id=prob["id"],
+                problem_title=prob["title"],
+                topic=prob["topic"],
+                language=req.language,
+                code=req.code,
+                status=res["status"],
+                passed_tests=res["passed"],
+                total_tests=res["total"],
+                runtime_ms=res["runtime_ms"],
+                stdout=res["stdout"],
+                stderr=res["stderr"],
+                user_id=user_id,
+            )
+            res["persisted"] = True
+        else:
+            res["persisted"] = False
         return res
 
     res = execute_python(req.code, stdin_data=req.stdin)
@@ -714,7 +891,7 @@ def submit_quiz(
     req: QuizSubmitRequest,
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
-    user_id = _get_optional_user_id(authorization)
+    user_id = _require_user_id(authorization)
     all_bank: Dict[str, Dict[str, Any]] = {}
     for qs in QUIZ_BANK.values():
         for q in qs:
@@ -773,7 +950,7 @@ def start_interview(
     req: InterviewStartRequest,
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
-    user_id = _get_optional_user_id(authorization)
+    user_id = _require_user_id(authorization)
     picked = ai_engine.pick_interview_question(topic=req.topic, difficulty=req.difficulty)
     session = db.create_interview_session(
         user_id=user_id,
@@ -790,7 +967,7 @@ def evaluate_interview(
     req: InterviewEvaluateRequest,
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
-    user_id = _get_optional_user_id(authorization)
+    user_id = _require_user_id(authorization)
     # Find session to get topic/difficulty/question
     history = db.get_interview_history(limit=50, user_id=user_id)
     target = next((h for h in history if h["id"] == req.session_id), None)
@@ -818,7 +995,7 @@ def interview_history(
     limit: int = Query(12, ge=1, le=50),
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
-    user_id = _get_optional_user_id(authorization)
+    user_id = _require_user_id(authorization)
     return {"history": db.get_interview_history(limit=limit, user_id=user_id)}
 
 
@@ -828,6 +1005,6 @@ def get_roadmap(
     level: str = Query("Beginner", pattern="^(Beginner|Intermediate|Advanced)$"),
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
-    user_id = _get_optional_user_id(authorization)
-    progress = db.get_progress(user_id=user_id)
+    user_id = _get_auth_user_id_or_none(authorization)
+    progress = db.get_progress(user_id=user_id) if user_id else _guest_progress()
     return recommender.build_roadmap(progress, target_level=level)

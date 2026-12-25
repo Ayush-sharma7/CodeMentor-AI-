@@ -23,6 +23,19 @@ def _to_uuid(user_id: str) -> str:
     return DEMO_USER_UUID if user_id == "demo-student" else user_id
 
 
+REQUIRED_TABLES = (
+    "users",
+    "problems",
+    "submissions",
+    "learning_progress",
+    "quiz_results",
+    "ai_history",
+    "interview_sessions",
+    "saved_snippets",
+    "feedback",
+)
+
+
 class SupabaseDatabase:
     """Supabase PostgREST repository implementing the exact same contract as LocalDatabase."""
 
@@ -40,12 +53,27 @@ class SupabaseDatabase:
             "Content-Type": "application/json",
             "Prefer": "return=representation",
         }
+        self.seed_status: Dict[str, Any] = {"ok": False, "count": 0, "error": "not-run"}
+        self.last_health: Dict[str, Any] = {"ok": False, "missing_tables": [], "checked_tables": 0}
         self.health_check()
         self._seed_problems()
 
     def health_check(self) -> bool:
-        """Verify live PostgREST connectivity and table availability."""
-        self._req("GET", "users", params={"select": "id", "limit": 1})
+        """Verify live PostgREST connectivity and existence of all 9 required tables."""
+        missing: List[str] = []
+        for tbl in REQUIRED_TABLES:
+            try:
+                self._req("GET", tbl, params={"select": "id", "limit": 1})
+            except Exception:
+                missing.append(tbl)
+        ok = len(missing) == 0
+        self.last_health = {
+            "ok": ok,
+            "checked_tables": len(REQUIRED_TABLES),
+            "missing_tables": missing,
+        }
+        if not ok:
+            raise RuntimeError(f"Supabase schema check failed; missing/unreachable tables: {', '.join(missing)}")
         return True
 
     def _req(self, method: str, table: str, params: Dict[str, Any] | None = None, json_body: Any = None, prefer: str | None = None) -> Any:
@@ -60,6 +88,8 @@ class SupabaseDatabase:
             headers=headers,
             timeout=self.timeout,
         )
+        if resp.status_code == 409:
+            raise ValueError("Database conflict: record already exists.")
         if resp.status_code >= 400:
             logger.error("Supabase %s %s failed: %s", method, table, resp.status_code)
             raise RuntimeError(f"Database operation failed ({resp.status_code}).")
@@ -70,8 +100,10 @@ class SupabaseDatabase:
     def _seed_problems(self) -> None:
         try:
             self._req("POST", "problems", json_body=DSA_PROBLEMS, prefer="resolution=merge-duplicates,return=minimal")
+            self.seed_status = {"ok": True, "count": len(DSA_PROBLEMS), "error": None}
         except Exception as exc:
-            logger.warning("Could not seed problems to Supabase: %s", exc)
+            self.seed_status = {"ok": False, "count": 0, "error": str(exc)[:200]}
+            logger.error("Problem seeding to Supabase FAILED: %s", exc)
 
     def _sanitize_user(self, row: Dict[str, Any]) -> Dict[str, Any]:
         d = dict(row)
@@ -95,42 +127,82 @@ class SupabaseDatabase:
 
     def create_user(self, email: str, full_name: str, password: str, skill_level: str = "Beginner") -> Dict[str, Any]:
         norm_email = email.strip().lower()
-        existing = self._req("GET", "users", params={"email": f"eq.{norm_email}", "select": "id", "limit": 1}) or []
-        if existing:
-            raise ValueError("An account with this email already exists.")
+        clean_name = full_name.strip() or "Student"
+        lvl = skill_level if skill_level in ("Beginner", "Intermediate", "Advanced") else "Beginner"
         now = datetime.now(timezone.utc)
         user_id = str(uuid.uuid4())
-        rows = self._req(
-            "POST",
-            "users",
-            json_body={
-                "id": user_id,
-                "email": norm_email,
-                "full_name": full_name.strip() or "Student",
-                "password_hash": hash_password(password),
-                "skill_level": skill_level if skill_level in ("Beginner", "Intermediate", "Advanced") else "Beginner",
-                "goal": "Master DSA & ace coding interviews",
-                "bio": "",
-                "current_streak": 1,
-                "best_streak": 1,
-                "last_active_date": now.date().isoformat(),
-                "created_at": now.isoformat(),
-            },
-        )
+        pw_hash = hash_password(password)
+        topics = [t["name"] for t in DSA_TOPICS]
+
+        # Attempt atomic Postgres RPC first (single transaction)
+        try:
+            rpc_res = self._req(
+                "POST",
+                "rpc/create_user_with_progress",
+                json_body={
+                    "p_id": user_id,
+                    "p_email": norm_email,
+                    "p_full_name": clean_name,
+                    "p_password_hash": pw_hash,
+                    "p_skill_level": lvl,
+                    "p_topics": topics,
+                },
+            )
+            if isinstance(rpc_res, list) and rpc_res:
+                return self._sanitize_user(rpc_res[0])
+            if isinstance(rpc_res, dict) and rpc_res.get("id"):
+                return self._sanitize_user(rpc_res)
+        except ValueError:
+            raise ValueError("An account with this email already exists.")
+        except Exception as rpc_exc:
+            # If RPC function is not yet installed (404), fall back with compensating rollback
+            logger.info("Atomic RPC unavailable (%s); using compensating transaction.", rpc_exc)
+
+        # Fallback: insert user relying on DB UNIQUE(email) constraint, then initialize progress.
+        # If progress init fails, delete the newly inserted user so no orphan record remains.
+        try:
+            rows = self._req(
+                "POST",
+                "users",
+                json_body={
+                    "id": user_id,
+                    "email": norm_email,
+                    "full_name": clean_name,
+                    "password_hash": pw_hash,
+                    "skill_level": lvl,
+                    "goal": "Master DSA & ace coding interviews",
+                    "bio": "",
+                    "current_streak": 1,
+                    "best_streak": 1,
+                    "last_active_date": now.date().isoformat(),
+                    "created_at": now.isoformat(),
+                },
+            )
+        except ValueError:
+            raise ValueError("An account with this email already exists.")
+
         progress_rows = [
             {
                 "id": str(uuid.uuid4()),
                 "user_id": user_id,
-                "topic": t["name"],
+                "topic": topic_name,
                 "problems_attempted": 0,
                 "problems_solved": 0,
                 "quiz_accuracy": 0.0,
                 "mastery_score": 0.0,
                 "last_practiced_at": now.isoformat(),
             }
-            for t in DSA_TOPICS
+            for topic_name in topics
         ]
-        self._req("POST", "learning_progress", json_body=progress_rows, prefer="return=minimal")
+        try:
+            self._req("POST", "learning_progress", json_body=progress_rows, prefer="return=minimal")
+        except Exception as exc:
+            logger.error("learning_progress init failed for %s; rolling back user row: %s", user_id, exc)
+            try:
+                self._req("DELETE", "users", params={"id": f"eq.{user_id}"}, prefer="return=minimal")
+            except Exception as rollback_exc:
+                logger.error("Rollback delete failed for orphan user %s: %s", user_id, rollback_exc)
+            raise RuntimeError("Registration failed while initializing learning progress. Please retry.") from exc
         return self._sanitize_user(rows[0])
 
     def authenticate_user(self, email: str, password: str) -> Dict[str, Any] | None:
@@ -251,6 +323,15 @@ class SupabaseDatabase:
             qacc = float(cur["quiz_accuracy"])
             mastery = min(100.0, round(0.6 * min(100.0, (sol / att) * 100.0) + 0.4 * qacc, 1))
             self._req("PATCH", "learning_progress", params={"id": f"eq.{cur['id']}"}, json_body={"problems_attempted": att, "problems_solved": sol, "mastery_score": mastery, "last_practiced_at": now}, prefer="return=minimal")
+        elif topic:
+            sol = 1 if status == "Passed" else 0
+            mastery = round(60.0 if sol else 0.0, 1)
+            self._req(
+                "POST",
+                "learning_progress",
+                json_body={"id": str(uuid.uuid4()), "user_id": uid, "topic": topic, "problems_attempted": 1, "problems_solved": sol, "quiz_accuracy": 0.0, "mastery_score": mastery, "last_practiced_at": now},
+                prefer="return=minimal",
+            )
         self._touch_streak(user_id)
         return {"id": sub_id, "status": status, "created_at": now}
 

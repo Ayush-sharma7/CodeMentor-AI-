@@ -22,12 +22,13 @@ const statusStyles = {
   Timeout: 'bg-orange-500/15 text-orange-300 border-orange-500/30',
 }
 
-export default function DashboardView({ data, onNavigate, onOpenProblem }) {
+export default function DashboardView({ data, onNavigate, onOpenProblem, onOpenAuth }) {
   if (!data) {
     return <DashboardSkeleton />
   }
 
   const {
+    is_authenticated = true,
     user,
     stats,
     progress,
@@ -71,6 +72,28 @@ export default function DashboardView({ data, onNavigate, onOpenProblem }) {
 
   return (
     <div className="space-y-6">
+      {!is_authenticated && (
+        <div className="glass-card rounded-2xl p-4 border border-amber-500/30 bg-amber-500/5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-xs text-amber-100">
+            <strong className="text-amber-300">Guest Preview Mode:</strong> You can explore DSA problems, run custom Python code, and try the AI Workspace. Sign in to save submissions, quizzes, interviews, snippets, and track your real mastery.
+          </div>
+          <div className="flex gap-2 shrink-0">
+            <button
+              onClick={() => onOpenAuth?.('signin')}
+              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-medium border border-slate-700 cursor-pointer"
+            >
+              Sign In
+            </button>
+            <button
+              onClick={() => onOpenAuth?.('signup')}
+              className="px-3 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-semibold cursor-pointer"
+            >
+              Create Account
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Welcome & Export Header */}
       <div className="glass-card rounded-2xl p-6">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">

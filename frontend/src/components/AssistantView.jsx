@@ -76,7 +76,14 @@ export default function AssistantView({
   const [mode, setMode] = useState(initialMode || 'debug')
   const [level, setLevel] = useState('beginner')
   const [errorContext, setErrorContext] = useState(initialError || '')
-  const [code, setCode] = useState(initialCode || DEFAULT_PYTHON_SNIPPET)
+  const [code, setCode] = useState(() => {
+    if (initialCode) return initialCode
+    try {
+      return localStorage.getItem('cm_assistant_draft') || DEFAULT_PYTHON_SNIPPET
+    } catch {
+      return DEFAULT_PYTHON_SNIPPET
+    }
+  })
   const [prompt, setPrompt] = useState('Write a Python function to check if a string is a palindrome using two pointers')
   const [loading, setLoading] = useState(false)
   const [streamText, setStreamText] = useState('')
@@ -132,6 +139,14 @@ export default function AssistantView({
   useEffect(() => {
     if (initialCode) setCode(initialCode)
   }, [initialCode])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('cm_assistant_draft', code)
+    } catch {
+      // ignore storage errors
+    }
+  }, [code])
 
   useEffect(() => {
     if (initialMode) setMode(initialMode)

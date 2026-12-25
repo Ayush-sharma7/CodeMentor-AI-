@@ -383,7 +383,7 @@ export default function App() {
         <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
           <ErrorBoundary key={tab}>
             {tab === 'dashboard' && (
-              <DashboardView data={dashboard} onNavigate={setTab} onOpenProblem={openProblemInDsa} />
+              <DashboardView data={dashboard} onNavigate={setTab} onOpenProblem={openProblemInDsa} onOpenAuth={openAuth} />
             )}
             {tab === 'assistant' && (
               <AssistantView

@@ -43,7 +43,7 @@ create table if not exists public.problems (
 -- 3. Submissions table (submitted code runs)
 create table if not exists public.submissions (
   id uuid primary key default gen_random_uuid(),
-  user_id uuid references public.users(id) on delete cascade,
+  user_id uuid not null references public.users(id) on delete cascade,
   problem_id text references public.problems(id) on delete set null,
   problem_title text default '',
   topic text default 'General',
@@ -61,7 +61,7 @@ create table if not exists public.submissions (
 -- 4. Learning progress table (topic-wise mastery)
 create table if not exists public.learning_progress (
   id uuid primary key default gen_random_uuid(),
-  user_id uuid references public.users(id) on delete cascade,
+  user_id uuid not null references public.users(id) on delete cascade,
   topic text not null,
   problems_attempted integer not null default 0,
   problems_solved integer not null default 0,
@@ -74,7 +74,7 @@ create table if not exists public.learning_progress (
 -- 5. Quiz results table
 create table if not exists public.quiz_results (
   id uuid primary key default gen_random_uuid(),
-  user_id uuid references public.users(id) on delete cascade,
+  user_id uuid not null references public.users(id) on delete cascade,
   topic text not null,
   difficulty text not null check (difficulty in ('Beginner', 'Intermediate', 'Advanced')),
   score integer not null,
@@ -87,7 +87,7 @@ create table if not exists public.quiz_results (
 -- 6. AI History table (Assistant interactions & RAG traces)
 create table if not exists public.ai_history (
   id uuid primary key default gen_random_uuid(),
-  user_id uuid references public.users(id) on delete cascade,
+  user_id uuid not null references public.users(id) on delete cascade,
   mode text not null check (mode in ('explain', 'debug', 'optimize', 'review', 'generate', 'testcases', 'mentor')),
   prompt_or_code text not null,
   language text not null default 'python',
@@ -100,7 +100,7 @@ create table if not exists public.ai_history (
 -- 7. Interview sessions table
 create table if not exists public.interview_sessions (
   id uuid primary key default gen_random_uuid(),
-  user_id uuid references public.users(id) on delete cascade,
+  user_id uuid not null references public.users(id) on delete cascade,
   topic text not null,
   difficulty text not null check (difficulty in ('Beginner', 'Intermediate', 'Advanced')),
   question text not null,
@@ -116,7 +116,7 @@ create table if not exists public.interview_sessions (
 -- 8. Saved Python code snippets table
 create table if not exists public.saved_snippets (
   id uuid primary key default gen_random_uuid(),
-  user_id uuid references public.users(id) on delete cascade,
+  user_id uuid not null references public.users(id) on delete cascade,
   title text not null,
   topic text default 'General',
   code text not null,
@@ -208,3 +208,51 @@ drop policy if exists "Users submit own feedback" on public.feedback;
 create policy "Users submit own feedback" on public.feedback
   for insert to authenticated
   with check ((select auth.uid()) = user_id);
+
+-- Atomic user registration + learning_progress initialization (single transaction)
+create or replace function public.create_user_with_progress(
+  p_id uuid,
+  p_email text,
+  p_full_name text,
+  p_password_hash text,
+  p_skill_level text,
+  p_topics text[]
+)
+returns public.users
+language plpgsql
+security invoker
+as $$
+declare
+  v_user public.users;
+  v_topic text;
+begin
+  insert into public.users (
+    id, email, full_name, password_hash, skill_level, goal, bio,
+    current_streak, best_streak, last_active_date, created_at
+  )
+  values (
+    p_id, lower(trim(p_email)), coalesce(nullif(trim(p_full_name), ''), 'Student'),
+    p_password_hash,
+    case when p_skill_level in ('Beginner', 'Intermediate', 'Advanced') then p_skill_level else 'Beginner' end,
+    'Master DSA & ace coding interviews', '',
+    1, 1, current_date, now()
+  )
+  returning * into v_user;
+
+  if p_topics is not null then
+    foreach v_topic in array p_topics loop
+      insert into public.learning_progress (
+        id, user_id, topic, problems_attempted, problems_solved,
+        quiz_accuracy, mastery_score, last_practiced_at
+      )
+      values (gen_random_uuid(), v_user.id, v_topic, 0, 0, 0.0, 0.0, now())
+      on conflict (user_id, topic) do nothing;
+    end loop;
+  end if;
+
+  return v_user;
+end;
+$$;
+
+revoke all on function public.create_user_with_progress(uuid, text, text, text, text, text[]) from public, anon, authenticated;
+grant execute on function public.create_user_with_progress(uuid, text, text, text, text, text[]) to service_role;

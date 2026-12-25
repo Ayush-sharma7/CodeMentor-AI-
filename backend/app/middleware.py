@@ -10,6 +10,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from .config import MAX_REQUEST_BYTES
 from .metrics import metrics
 
 logger = logging.getLogger("codementor.http")
@@ -25,8 +26,13 @@ _LIMITED_PATHS = (
     "/api/playground/run",
     "/api/quiz/generate",
     "/api/interview/",
+    "/api/knowledge",
+    "/api/metrics",
+    "/api/snippets",
+    "/api/feedback",
+    "/api/reports/",
 )
-_AUTH_PATHS = ("/api/auth/signin", "/api/auth/signup")
+_AUTH_PATHS = ("/api/auth/signin", "/api/auth/signup", "/api/auth/change-password")
 
 _buckets: Dict[str, Deque[float]] = defaultdict(deque)
 
@@ -47,6 +53,19 @@ class ProductionMiddleware(BaseHTTPMiddleware):
         else:
             client_ip = request.client.host if request.client else "unknown"
         now = time.time()
+
+        # Request body size guard (prevents oversized payload DoS)
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                if int(content_length) > MAX_REQUEST_BYTES:
+                    metrics.record_http(413, 0.0)
+                    return JSONResponse(
+                        status_code=413,
+                        content={"detail": f"Request payload too large (max {MAX_REQUEST_BYTES} bytes)."},
+                    )
+            except ValueError:
+                return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
 
         # Sliding-window rate limit (best-effort per instance on serverless)
         limit = None

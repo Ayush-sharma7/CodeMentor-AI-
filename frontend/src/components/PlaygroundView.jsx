@@ -37,7 +37,14 @@ export default function PlaygroundView({
 }) {
   const [problems, setProblems] = useState([])
   const [selectedProblemId, setSelectedProblemId] = useState(initialProblemId || '')
-  const [code, setCode] = useState(initialCode || DEFAULT_PLAYGROUND)
+  const [code, setCode] = useState(() => {
+    if (initialCode) return initialCode
+    try {
+      return localStorage.getItem('cm_playground_draft') || DEFAULT_PLAYGROUND
+    } catch {
+      return DEFAULT_PLAYGROUND
+    }
+  })
   const [stdin, setStdin] = useState('')
   const [showStdin, setShowStdin] = useState(false)
   const [running, setRunning] = useState(false)
@@ -77,6 +84,16 @@ export default function PlaygroundView({
       setOutput(null)
     }
   }, [initialCode, initialProblemId])
+
+  useEffect(() => {
+    if (!selectedProblemId) {
+      try {
+        localStorage.setItem('cm_playground_draft', code)
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }, [code, selectedProblemId])
 
   const loadProblem = async (pid) => {
     setSelectedProblemId(pid)
@@ -248,7 +265,7 @@ export default function PlaygroundView({
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
         <div
-          className="xl:col-span-2 glass-card rounded-2xl overflow-hidden h-[480px]"
+          className="xl:col-span-2 glass-card rounded-2xl overflow-hidden h-[340px] lg:h-[480px]"
           onKeyDown={(e) => {
             if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !running) {
               e.preventDefault()
@@ -370,6 +387,12 @@ export default function PlaygroundView({
                     Explain & Fix This Error with AI
                   </button>
                 </div>
+              )}
+
+              {output.persisted === false && (
+                <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-lg px-2.5 py-1.5">
+                  Guest run — sign in to save this submission and update your mastery progress.
+                </p>
               )}
 
               <p className="text-[10px] text-slate-500 pt-1 border-t border-slate-800">

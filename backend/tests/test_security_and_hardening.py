@@ -110,16 +110,23 @@ class SecurityAndHardeningTest(unittest.TestCase):
             self.assertIn("Blocked", r.json()["stderr"], f"Unexpected stderr for {p}")
 
     def test_metrics_and_no_secret_leak(self) -> None:
+        from unittest.mock import patch
+        from app import main as main_mod
+
         self.client.post("/api/auth/signin", json={"email": "nobody@test.dev", "password": "SuperSecretPassword!99"})
-        m = self.client.get("/api/metrics")
-        self.assertEqual(m.status_code, 200)
-        body_text = m.text
-        self.assertNotIn("SuperSecretPassword!99", body_text)
-        data = m.json()
-        self.assertIn("http", data)
-        self.assertIn("ai", data)
-        self.assertIn("sandbox", data)
-        self.assertGreaterEqual(len(data["recent_audit_events"]), 1)
+        # Anonymous metrics must be blocked
+        self.assertEqual(self.client.get("/api/metrics").status_code, 401)
+        with patch.object(main_mod, "ADMIN_API_KEY", "test-metrics-secret"):
+            m = self.client.get("/api/metrics", headers={"X-Admin-Key": "test-metrics-secret"})
+            self.assertEqual(m.status_code, 200)
+            body_text = m.text
+            self.assertNotIn("SuperSecretPassword!99", body_text)
+            self.assertNotIn("nobody@test.dev", body_text)
+            data = m.json()
+            self.assertIn("http", data)
+            self.assertIn("ai", data)
+            self.assertIn("sandbox", data)
+            self.assertGreaterEqual(len(data["recent_audit_events"]), 1)
 
     def test_error_response_no_stack_trace(self) -> None:
         r = self.client.get("/api/dsa/problems/nonexistent-id-123")

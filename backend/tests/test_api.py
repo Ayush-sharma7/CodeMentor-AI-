@@ -108,33 +108,45 @@ class CodeMentorAPITest(unittest.TestCase):
             self.assertEqual(r.json()["status"], "Passed", f"Failed: {prob['id']}")
 
     def test_quiz_interview_roadmap_snippets_feedback_report(self) -> None:
-        q = self.client.post("/api/quiz/generate", json={"topic": "Sorting", "difficulty": "Beginner", "count": 4})
-        self.assertEqual(q.status_code, 200)
-        self.assertEqual(len(q.json()["questions"]), 4)
-
-        iv = self.client.post("/api/interview/start", json={"topic": "Arrays", "difficulty": "Beginner"})
-        sid = iv.json()["session"]["id"]
-        ev = self.client.post(
-            "/api/interview/evaluate",
-            json={"session_id": sid, "answer": "Use a dictionary hash map to store seen values for O(n) complement lookup."},
+        su = self.client.post(
+            "/api/auth/signup",
+            json={"full_name": "Flow Tester", "email": "flow@codementor.test", "password": "password123"},
         )
-        self.assertEqual(ev.status_code, 200)
-        self.assertGreaterEqual(ev.json()["score"], 50)
+        self.assertEqual(su.status_code, 200)
+        hdr = {"Authorization": f"Bearer {su.json()['token']}"}
+        try:
+            q = self.client.post("/api/quiz/generate", json={"topic": "Sorting", "difficulty": "Beginner", "count": 4})
+            self.assertEqual(q.status_code, 200)
+            self.assertEqual(len(q.json()["questions"]), 4)
 
-        rm = self.client.get("/api/roadmap?level=Beginner")
-        self.assertEqual(len(rm.json()["steps"]), 11)
+            iv = self.client.post("/api/interview/start", headers=hdr, json={"topic": "Arrays", "difficulty": "Beginner"})
+            self.assertEqual(iv.status_code, 200)
+            sid = iv.json()["session"]["id"]
+            ev = self.client.post(
+                "/api/interview/evaluate",
+                headers=hdr,
+                json={"session_id": sid, "answer": "Use a dictionary hash map to store seen values for O(n) complement lookup."},
+            )
+            self.assertEqual(ev.status_code, 200)
+            self.assertGreaterEqual(ev.json()["score"], 50)
 
-        sn = self.client.post("/api/snippets", json={"title": "Test", "code": "print(1)", "topic": "Arrays"})
-        sn_id = sn.json()["snippet"]["id"]
-        self.assertEqual(self.client.patch(f"/api/snippets/{sn_id}/favorite").json()["snippet"]["is_favorite"], True)
-        self.assertEqual(self.client.delete(f"/api/snippets/{sn_id}").status_code, 200)
+            rm = self.client.get("/api/roadmap?level=Beginner", headers=hdr)
+            self.assertEqual(len(rm.json()["steps"]), 11)
 
-        fb = self.client.post("/api/feedback", json={"category": "suggestion", "rating": 5, "message": "Great!"})
-        self.assertEqual(fb.status_code, 200)
+            sn = self.client.post("/api/snippets", headers=hdr, json={"title": "Test", "code": "print(1)", "topic": "Arrays"})
+            self.assertEqual(sn.status_code, 200)
+            sn_id = sn.json()["snippet"]["id"]
+            self.assertEqual(self.client.patch(f"/api/snippets/{sn_id}/favorite", headers=hdr).json()["snippet"]["is_favorite"], True)
+            self.assertEqual(self.client.delete(f"/api/snippets/{sn_id}", headers=hdr).status_code, 200)
 
-        rep = self.client.get("/api/reports/progress?format=markdown")
-        self.assertEqual(rep.status_code, 200)
-        self.assertIn("CodeMentor AI", rep.text)
+            fb = self.client.post("/api/feedback", headers=hdr, json={"category": "suggestion", "rating": 5, "message": "Great!"})
+            self.assertEqual(fb.status_code, 200)
+
+            rep = self.client.get("/api/reports/progress?format=markdown", headers=hdr)
+            self.assertEqual(rep.status_code, 200)
+            self.assertIn("CodeMentor AI", rep.text)
+        finally:
+            self.client.delete("/api/auth/account", headers=hdr)
 
 
 if __name__ == "__main__":
