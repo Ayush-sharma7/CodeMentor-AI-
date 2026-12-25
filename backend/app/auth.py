@@ -261,9 +261,33 @@ def invalidate_user_sessions(user_id: str) -> None:
         _USER_INVALID_BEFORE[user_id] = now
 
 
-def create_quiz_token(questions: list[Dict[str, Any]], ttl_seconds: int = 3600) -> str:
-    """Create a stateless HMAC-signed quiz answer seal (serverless multi-instance safe)."""
+_QUIZ_ENC_KEY = hmac.new(_AUTH_SECRET, b"cmq-enc-v1", hashlib.sha256).digest()
+_QUIZ_MAC_KEY = hmac.new(_AUTH_SECRET, b"cmq-mac-v1", hashlib.sha256).digest()
+
+
+def _ctr_xor(data: bytes, key: bytes, nonce: bytes) -> bytes:
+    """Deterministic SHA-256 CTR keystream XOR (pure stdlib authenticated encryption helper)."""
+    out = bytearray(len(data))
+    counter = 0
+    offset = 0
+    while offset < len(data):
+        block = hashlib.sha256(key + nonce + counter.to_bytes(8, "big")).digest()
+        n = min(len(block), len(data) - offset)
+        for i in range(n):
+            out[offset + i] = data[offset + i] ^ block[i]
+        offset += n
+        counter += 1
+    return bytes(out)
+
+
+def create_quiz_token(
+    questions: list[Dict[str, Any]],
+    ttl_seconds: int = 3600,
+    quiz_id: str | None = None,
+) -> str:
+    """Create an encrypted & MAC-authenticated quiz seal (answers cannot be base64-decoded)."""
     now = int(time.time())
+    qid = quiz_id or secrets.token_hex(12)
     compact = [
         {
             "id": str(q["id"]),
@@ -274,35 +298,70 @@ def create_quiz_token(questions: list[Dict[str, Any]], ttl_seconds: int = 3600) 
         }
         for q in questions
     ]
-    header = _b64url_encode(json.dumps({"alg": "HS256", "typ": "CMQ"}).encode("utf-8"))
-    payload = _b64url_encode(
-        json.dumps({"qs": compact, "iat": now, "exp": now + ttl_seconds}).encode("utf-8")
-    )
-    signing_input = f"{header}.{payload}".encode("ascii")
-    sig = _b64url_encode(hmac.new(_AUTH_SECRET, signing_input, hashlib.sha256).digest())
-    return f"{header}.{payload}.{sig}"
+    plaintext = json.dumps(
+        {"quiz_id": qid, "qs": compact, "iat": now, "exp": now + ttl_seconds},
+        separators=(",", ":"),
+    ).encode("utf-8")
+    nonce = secrets.token_bytes(16)
+    ciphertext = _ctr_xor(plaintext, _QUIZ_ENC_KEY, nonce)
+    mac_input = b"cmq1." + nonce + b"." + ciphertext
+    tag = hmac.new(_QUIZ_MAC_KEY, mac_input, hashlib.sha256).digest()
+    return f"cmq1.{_b64url_encode(nonce)}.{_b64url_encode(ciphertext)}.{_b64url_encode(tag)}"
 
 
-def verify_quiz_token(token: str) -> Optional[list[Dict[str, Any]]]:
-    """Verify HMAC signature and expiry of a quiz answer token. Returns question dicts or None."""
+def verify_quiz_token(token: str) -> Optional[Dict[str, Any]]:
+    """Verify MAC, decrypt, and validate expiry of an encrypted quiz token.
+
+    Returns {'quiz_id': str, 'exp': int, 'questions': list[dict]} or None.
+    """
     try:
         parts = token.strip().split(".")
-        if len(parts) != 3:
+        if len(parts) != 4 or parts[0] != "cmq1":
             return None
-        header_b64, payload_b64, sig = parts
-        signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
-        expected_sig = _b64url_encode(hmac.new(_AUTH_SECRET, signing_input, hashlib.sha256).digest())
-        if not hmac.compare_digest(sig, expected_sig):
+        _, nonce_b64, ct_b64, tag_b64 = parts
+        nonce = _b64url_decode(nonce_b64)
+        ciphertext = _b64url_decode(ct_b64)
+        tag = _b64url_decode(tag_b64)
+        if len(nonce) != 16:
             return None
-        hdr = json.loads(_b64url_decode(header_b64).decode("utf-8"))
-        if hdr.get("alg") != "HS256" or hdr.get("typ") != "CMQ":
+        mac_input = b"cmq1." + nonce + b"." + ciphertext
+        expected_tag = hmac.new(_QUIZ_MAC_KEY, mac_input, hashlib.sha256).digest()
+        if not hmac.compare_digest(tag, expected_tag):
             return None
-        data = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+        plaintext = _ctr_xor(ciphertext, _QUIZ_ENC_KEY, nonce)
+        data = json.loads(plaintext.decode("utf-8"))
         if int(data.get("exp", 0)) <= int(time.time()):
             return None
         qs = data.get("qs")
-        if not isinstance(qs, list):
+        quiz_id = str(data.get("quiz_id") or "")
+        if not quiz_id or not isinstance(qs, list) or not qs:
             return None
-        return qs
+        return {"quiz_id": quiz_id, "exp": int(data["exp"]), "questions": qs}
     except Exception:
         return None
+
+
+def is_quiz_submitted(quiz_id: str) -> bool:
+    """Check whether a quiz_id has already been submitted (shared persistent store + local cache)."""
+    marker = f"quiz:{quiz_id}"
+    if _REVOCATION_STORE is not None:
+        try:
+            if _REVOCATION_STORE.is_jti_revoked(marker):
+                return True
+        except Exception as exc:
+            raise RevocationStoreError(f"Could not check quiz submission state: {exc}") from exc
+    with _REVOKED_LOCK:
+        _prune_revocations(int(time.time()))
+        return marker in _REVOKED_JTIS
+
+
+def mark_quiz_submitted(quiz_id: str, user_id: str, exp: int) -> None:
+    """Atomically record a quiz_id as consumed so it cannot be re-submitted."""
+    marker = f"quiz:{quiz_id}"
+    if _REVOCATION_STORE is not None:
+        try:
+            _REVOCATION_STORE.revoke_jti(marker, user_id, exp)
+        except Exception as exc:
+            raise RevocationStoreError(f"Could not persist quiz submission state: {exc}") from exc
+    with _REVOKED_LOCK:
+        _REVOKED_JTIS[marker] = exp

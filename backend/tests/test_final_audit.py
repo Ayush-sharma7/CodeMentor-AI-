@@ -328,6 +328,71 @@ class FinalSecurityAuditTest(unittest.TestCase):
         finally:
             self.client.delete("/api/auth/account", headers=hdr)
 
+    def test_gemini_defaults_active_and_unavailable_badge_flag(self) -> None:
+        from app.config import GEMINI_LITE_MODEL, GEMINI_MODEL
+
+        self.assertFalse(GEMINI_MODEL.startswith("gemini-2.0-"))
+        self.assertFalse(GEMINI_LITE_MODEL.startswith("gemini-2.0-"))
+
+        with patch.object(main_mod.ai_engine, "use_gemini", True), \
+             patch.object(main_mod.ai_engine, "_call_gemini", return_value=(None, None)):
+            res = main_mod.ai_engine.run(mode="explain", code="print(42)", level="beginner")
+            self.assertTrue(res["ai_unavailable"])
+            self.assertIn("unavailable", (res.get("ai_error") or "").lower())
+            self.assertEqual(res["provider"], "demo")
+
+    def test_quiz_token_encrypted_and_anti_cheat_enforced(self) -> None:
+        import base64
+
+        _, hdr = self._signup("quiz_cheat@test.dev")
+        try:
+            gen = self.client.post("/api/quiz/generate", json={"topic": "Arrays", "difficulty": "Beginner", "count": 3}).json()
+            tok = gen["quiz_token"]
+            self.assertTrue(tok.startswith("cmq1."))
+
+            # Base64-decoding every token segment must NOT expose answers or explanations
+            for part in tok.split(".")[1:]:
+                pad = "=" * (-len(part) % 4)
+                raw = base64.urlsafe_b64decode(part + pad)
+                self.assertNotIn(b"answer_index", raw)
+                self.assertNotIn(b"explanation", raw)
+
+            first_id = gen["questions"][0]["id"]
+
+            # 1. Missing quiz_token -> 400
+            self.assertEqual(
+                self.client.post("/api/quiz/submit", headers=hdr, json={"topic": "Arrays", "difficulty": "Beginner", "answers": [{"id": first_id, "selected_index": 0}]}).status_code,
+                400,
+            )
+
+            # 2. Duplicate question ID spam (20x) -> 400
+            dup = self.client.post(
+                "/api/quiz/submit",
+                headers=hdr,
+                json={"topic": "Arrays", "difficulty": "Beginner", "quiz_token": tok, "answers": [{"id": first_id, "selected_index": 0}] * 20},
+            )
+            self.assertEqual(dup.status_code, 400)
+
+            # 3. Foreign question ID not issued in this quiz -> 400
+            foreign = self.client.post(
+                "/api/quiz/submit",
+                headers=hdr,
+                json={"topic": "Arrays", "difficulty": "Beginner", "quiz_token": tok, "answers": [{"id": "not-in-this-quiz", "selected_index": 0}]},
+            )
+            self.assertEqual(foreign.status_code, 400)
+
+            # 4. Valid submission succeeds once, then replay returns 409 Conflict
+            valid_payload = {
+                "topic": "Arrays",
+                "difficulty": "Beginner",
+                "quiz_token": tok,
+                "answers": [{"id": q["id"], "selected_index": 0} for q in gen["questions"]],
+            }
+            self.assertEqual(self.client.post("/api/quiz/submit", headers=hdr, json=valid_payload).status_code, 200)
+            self.assertEqual(self.client.post("/api/quiz/submit", headers=hdr, json=valid_payload).status_code, 409)
+        finally:
+            self.client.delete("/api/auth/account", headers=hdr)
+
     def test_response_cache_deepcopy_and_gemini_validation(self) -> None:
         from app.ai_guards import SafeResponseCache
 

@@ -584,10 +584,20 @@ export default function AssistantView({
                       ~{result.usage.total_tokens} tok
                     </span>
                   )}
-                  <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300">
-                    <Cpu className="w-3 h-3 text-cyan-300" />
-                    {result.provider === 'gemini' ? 'Gemini Live' : 'Smart AIML'}
-                  </span>
+                  {result.ai_unavailable ? (
+                    <span
+                      title={result.ai_error || 'Live AI model was unavailable; showing offline fallback analysis.'}
+                      className="inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full bg-rose-500/15 border border-rose-500/35 text-rose-200 font-medium"
+                    >
+                      <AlertTriangle className="w-3 h-3" />
+                      AI unavailable
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300">
+                      <Cpu className="w-3 h-3 text-cyan-300" />
+                      {result.provider === 'gemini' ? 'Gemini Live' : 'Smart AIML'}
+                    </span>
+                  )}
                 </div>
               </div>
 

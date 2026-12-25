@@ -5,7 +5,6 @@ import json as _json
 import logging as _logging
 import re
 import time as _time
-from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -24,6 +23,8 @@ from .auth import (
     create_quiz_token,
     create_token,
     invalidate_user_sessions,
+    is_quiz_submitted,
+    mark_quiz_submitted,
     revoke_token,
     validate_password_policy,
     verify_quiz_token,
@@ -52,7 +53,6 @@ from .config import (
 )
 from .db import LocalDatabase
 from .dsa_data import DEMO_SNIPPETS, DSA_TOPICS, QUIZ_BANK
-from .learning_bank import EXTRA_QUIZ_QUESTIONS
 from .rag import LocalRAGEngine
 from .recommender import ProblemRecommender
 from .sandbox import execute_python, get_sandbox_info, run_test_cases
@@ -175,9 +175,8 @@ class FeedbackRequest(BaseModel):
     message: str = Field(..., min_length=3, max_length=2000)
 
 
-# Bounded cache for dynamically generated quizzes (stateless quiz_token is primary)
-_MAX_QUIZ_CACHE = 256
-_GENERATED_QUIZ_CACHE: OrderedDict[str, Dict[str, Any]] = OrderedDict()
+# Encrypted quiz_token (cmq1.*) is the stateless source of truth for generated quizzes
+_GENERATED_QUIZ_CACHE: Dict[str, Dict[str, Any]] = {}
 
 
 class KnowledgeUploadRequest(BaseModel):
@@ -1015,14 +1014,10 @@ def get_quiz(difficulty: str = Query("Beginner", pattern="^(Beginner|Intermediat
 @app.post("/api/quiz/generate")
 def generate_quiz(req: QuizGenerateRequest) -> Dict[str, Any]:
     raw_qs = ai_engine.generate_quiz(topic=req.topic, difficulty=req.difficulty, count=req.count)
-    safe_qs = []
-    for q in raw_qs:
-        qid = str(q["id"])
-        _GENERATED_QUIZ_CACHE[qid] = q
-        _GENERATED_QUIZ_CACHE.move_to_end(qid)
-        while len(_GENERATED_QUIZ_CACHE) > _MAX_QUIZ_CACHE:
-            _GENERATED_QUIZ_CACHE.popitem(last=False)
-        safe_qs.append({"id": qid, "topic": q["topic"], "question": q["question"], "options": q["options"]})
+    safe_qs = [
+        {"id": str(q["id"]), "topic": q["topic"], "question": q["question"], "options": q["options"]}
+        for q in raw_qs
+    ]
     quiz_token = create_quiz_token(raw_qs)
     return {"topic": req.topic, "difficulty": req.difficulty, "questions": safe_qs, "quiz_token": quiz_token}
 
@@ -1033,31 +1028,43 @@ def submit_quiz(
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     user_id = _require_user_id(authorization)
-    all_bank: Dict[str, Dict[str, Any]] = {}
-    for qs in QUIZ_BANK.values():
-        for q in qs:
-            all_bank[q["id"]] = q
-    for q in EXTRA_QUIZ_QUESTIONS:
-        all_bank[q["id"]] = q
-    all_bank.update(_GENERATED_QUIZ_CACHE)
-    if req.quiz_token:
-        sealed = verify_quiz_token(req.quiz_token)
-        if sealed:
-            for q in sealed:
-                all_bank[q["id"]] = q
+    if not req.quiz_token:
+        raise HTTPException(status_code=400, detail="Missing quiz_token. Generate a fresh quiz before submitting.")
+    sealed = verify_quiz_token(req.quiz_token)
+    if not sealed:
+        raise HTTPException(status_code=400, detail="Invalid or expired quiz session. Please generate a new quiz.")
 
+    quiz_id = sealed["quiz_id"]
+    quiz_exp = sealed["exp"]
+    issued_map: Dict[str, Dict[str, Any]] = {str(q["id"]): q for q in sealed["questions"]}
+
+    # Enforce one submission per issued quiz across instances
+    try:
+        if is_quiz_submitted(quiz_id):
+            raise HTTPException(status_code=409, detail="This quiz has already been submitted.")
+    except RevocationStoreError as exc:
+        metrics.record_db_error()
+        raise HTTPException(status_code=503, detail="Quiz submission store temporarily unavailable.") from exc
+
+    # Reject empty, duplicate, or out-of-quiz question IDs (prevents score spoofing)
+    if not req.answers:
+        raise HTTPException(status_code=400, detail="No answers submitted.")
+    seen_ids: set[str] = set()
     graded = []
     correct_count = 0
     topics_seen = set()
 
     for ans in req.answers:
-        qid = ans.get("id")
+        qid = str(ans.get("id") or "")
+        if not qid or qid in seen_ids:
+            raise HTTPException(status_code=400, detail="Duplicate or missing question ID in submission.")
+        if qid not in issued_map:
+            raise HTTPException(status_code=400, detail="Submitted question does not belong to this quiz.")
+        seen_ids.add(qid)
         selected = ans.get("selected_index")
-        q = all_bank.get(qid)
-        if not q:
-            continue
+        q = issued_map[qid]
         topics_seen.add(q["topic"])
-        is_correct = selected == q["answer_index"]
+        is_correct = isinstance(selected, int) and selected == q["answer_index"]
         if is_correct:
             correct_count += 1
         graded.append(
@@ -1072,11 +1079,18 @@ def submit_quiz(
             }
         )
 
+    # Mark quiz consumed BEFORE saving result (prevents race/double-submit)
+    try:
+        mark_quiz_submitted(quiz_id, user_id, quiz_exp)
+    except RevocationStoreError as exc:
+        metrics.record_db_error()
+        raise HTTPException(status_code=503, detail="Could not record quiz submission lock.") from exc
+
     saved = db.record_quiz_result(
         topic=req.topic if req.topic != "Mixed" else (next(iter(topics_seen)) if len(topics_seen) == 1 else "Mixed"),
         difficulty=req.difficulty,
         score=correct_count,
-        total_questions=len(graded) or len(req.answers) or 1,
+        total_questions=len(issued_map),
         answers=graded,
         user_id=user_id,
     )

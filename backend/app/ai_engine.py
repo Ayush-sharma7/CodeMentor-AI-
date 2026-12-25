@@ -412,6 +412,8 @@ class AIMentorEngine:
 
         selected_model = select_model_for_mode(mode)
         real_usage = None
+        ai_unavailable = False
+        ai_error = None
         if self.use_gemini:
             rag_context = "\n\n".join(f"[{r['source']} - {r['title']}]\n{r['content']}" for r in rag_sources)
             gemini_prompt = (
@@ -436,6 +438,9 @@ class AIMentorEngine:
                     if validated:
                         provider = "gemini"
                         result.update(validated)
+            if provider != "gemini":
+                ai_unavailable = True
+                ai_error = f"Live Gemini model ({selected_model}) was unavailable or returned invalid output; showing offline fallback analysis."
 
         trace.append(
             {
@@ -474,11 +479,13 @@ class AIMentorEngine:
                 "tutor_steps": tutor_steps,
                 "verification_status": verification_status,
                 "usage": usage,
+                "ai_unavailable": ai_unavailable,
+                "ai_error": ai_error,
                 "cache_hit": False,
                 "model_selected": selected_model if provider == "gemini" else "smart-aiml-local",
             }
         )
-        if cache_key:
+        if cache_key and not ai_unavailable:
             response_cache.set(cache_key, result)
         return result
 
@@ -595,6 +602,7 @@ class AIMentorEngine:
         analysis = analyze_code(code, language=language) if code.strip() else None
         provider = "demo"
         reply = ""
+        ai_unavailable = False
 
         if self.use_gemini:
             ctx = "\n\n".join(f"[{s['source']} - {s['title']}]\n{s['content']}" for s in rag_sources)
@@ -613,6 +621,8 @@ class AIMentorEngine:
             if raw:
                 provider = "gemini"
                 reply = raw.strip()
+            else:
+                ai_unavailable = True
 
         if not reply:
             q_low = question.lower()
@@ -653,6 +663,7 @@ class AIMentorEngine:
         return {
             "reply": reply,
             "provider": provider,
+            "ai_unavailable": ai_unavailable,
             "rag_sources": rag_sources,
         }
 
