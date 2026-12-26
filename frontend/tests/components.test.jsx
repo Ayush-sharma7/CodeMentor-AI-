@@ -913,4 +913,20 @@ describe('AI unavailable badges', () => {
     )
     expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument()
   })
+
+  it('shows honest Execution Disabled badge and note when sandbox_mode is disabled', async () => {
+    vi.spyOn(api, 'problems').mockResolvedValue({ problems: [] })
+    render(
+      <ToastProvider>
+        <PlaygroundView
+          theme="dark"
+          health={{ sandbox_mode: 'disabled', sandbox_isolated: false, sandbox_note: 'Disabled until attached.' }}
+          onAskAI={vi.fn()}
+          onRefreshDashboard={vi.fn()}
+        />
+      </ToastProvider>
+    )
+    await waitFor(() => expect(screen.getByText('Execution Disabled (No Sandbox)')).toBeInTheDocument())
+    expect(screen.getByText(/Live Python code execution is safely disabled in production/i)).toBeInTheDocument()
+  })
 })

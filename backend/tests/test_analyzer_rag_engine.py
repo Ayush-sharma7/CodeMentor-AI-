@@ -252,6 +252,30 @@ class DatabaseAndCurriculumIntegrityTests(unittest.TestCase):
             res = run_test_cases(p["solution_code"], p["test_cases"])
             self.assertEqual(res["status"], "Passed", f"Reference solution failed: {p['id']}")
 
+    def test_disabled_sandbox_mode_allowed_at_boot_but_fails_closed_at_run(self) -> None:
+        from app import config as cfg_mod
+        from app import sandbox as sb_mod
+
+        with patch.object(cfg_mod, "IS_PRODUCTION", True), \
+             patch.object(cfg_mod, "REQUIRE_PERSISTENT_DB", True), \
+             patch.object(cfg_mod, "SUPABASE_CONFIGURED", True), \
+             patch.object(cfg_mod, "REQUIRE_ISOLATED_SANDBOX", True), \
+             patch.object(cfg_mod, "SANDBOX_MODE", "disabled"), \
+             patch.object(cfg_mod, "FRONTEND_ORIGIN_REGEX", None), \
+             patch.object(cfg_mod, "AUTH_SECRET", "x" * 40):
+            cfg_mod.validate_production_config()
+
+        with patch.object(sb_mod, "SANDBOX_MODE", "disabled"), \
+             patch.object(sb_mod, "REQUIRE_ISOLATED_SANDBOX", True), \
+             patch.object(sb_mod, "IS_PRODUCTION", True):
+            info = sb_mod.get_sandbox_info()
+            self.assertEqual(info["mode"], "disabled")
+            self.assertFalse(info["is_hard_isolated"])
+            res = sb_mod.execute_python("print(123)")
+            self.assertEqual(res["status"], "Error")
+            self.assertEqual(res["http_status"], 503)
+            self.assertFalse(res["is_hard_isolated"])
+
 
 if __name__ == "__main__":
     unittest.main()

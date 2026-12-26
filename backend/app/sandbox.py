@@ -293,6 +293,18 @@ def get_sandbox_info() -> Dict[str, Any]:
             "isolation_note": f"SANDBOX_MODE=docker configured, but Docker is unavailable: {probe['reason']}",
         }
 
+    if SANDBOX_MODE == "disabled":
+        return {
+            "mode": "disabled",
+            "configured": False,
+            "reachable": False,
+            "is_hard_isolated": False,
+            "isolation_note": (
+                "Live Python execution is safely disabled in production until an isolated remote sandbox "
+                "(REMOTE_SANDBOX_URL + REMOTE_SANDBOX_API_KEY) is attached."
+            ),
+        }
+
     return {
         "mode": "local-restricted",
         "configured": True,

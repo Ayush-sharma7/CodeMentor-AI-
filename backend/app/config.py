@@ -37,7 +37,7 @@ ADMIN_EMAILS = {
     if email.strip()
 }
 
-# Code Execution Sandbox: "local" (AST-guarded subprocess), "docker", or "remote"
+# Code Execution Sandbox: "local" (AST-guarded subprocess), "docker", "remote", or "disabled" (fail-closed HTTP 503)
 SANDBOX_MODE = os.getenv("SANDBOX_MODE", "local").strip().lower()
 SANDBOX_TIMEOUT_SECONDS = int(os.getenv("SANDBOX_TIMEOUT_SECONDS", "4"))
 SANDBOX_DOCKER_IMAGE = os.getenv("SANDBOX_DOCKER_IMAGE", "codementor-sandbox:latest").strip()
@@ -120,8 +120,8 @@ def validate_production_config() -> None:
         errors.append("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set in production.")
     if not REQUIRE_ISOLATED_SANDBOX:
         errors.append("REQUIRE_ISOLATED_SANDBOX must be 'true' in production.")
-    if SANDBOX_MODE not in ("docker", "remote"):
-        errors.append("SANDBOX_MODE must be 'docker' or 'remote' in production.")
+    if SANDBOX_MODE not in ("docker", "remote", "disabled"):
+        errors.append("SANDBOX_MODE must be 'docker', 'remote', or 'disabled' in production.")
     if SANDBOX_MODE == "remote":
         if not REMOTE_SANDBOX_URL:
             errors.append("REMOTE_SANDBOX_URL must be set when SANDBOX_MODE='remote'.")

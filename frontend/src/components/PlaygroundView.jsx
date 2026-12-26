@@ -199,6 +199,7 @@ export default function PlaygroundView({
 
   const activeProblem = activeProblemDetail || problems.find((p) => p.id === selectedProblemId) || null
   const isHardIsolated = !!health?.sandbox_isolated
+  const isSandboxDisabled = health?.sandbox_mode === 'disabled'
 
   const saveSnippet = async () => {
     if (!code.trim() || saving) {
@@ -372,6 +373,8 @@ export default function PlaygroundView({
             className={`inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-full border ${
               isHardIsolated
                 ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/25'
+                : isSandboxDisabled
+                ? 'text-slate-300 bg-slate-800/80 border-slate-700'
                 : 'text-amber-300 bg-amber-500/10 border-amber-500/25'
             }`}
           >
@@ -380,7 +383,11 @@ export default function PlaygroundView({
             ) : (
               <ShieldAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             )}
-            {isHardIsolated ? `Isolated (${health?.sandbox_mode})` : 'Trusted Dev Only (Not Isolated)'}
+            {isHardIsolated
+              ? `Isolated (${health?.sandbox_mode})`
+              : isSandboxDisabled
+              ? 'Execution Disabled (No Sandbox)'
+              : 'Trusted Dev Only (Not Isolated)'}
           </span>
         </div>
 
@@ -490,6 +497,18 @@ export default function PlaygroundView({
           </button>
         </div>
       </div>
+
+      {isSandboxDisabled && (
+        <div
+          role="note"
+          className="glass-card rounded-2xl px-4 py-3 border border-amber-500/30 bg-amber-500/10 text-xs text-amber-200 flex items-start gap-2.5"
+        >
+          <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-300" aria-hidden="true" />
+          <span>
+            Live Python code execution is safely disabled in production until an isolated remote sandbox is attached. You can still write code, save snippets, copy/download `.py` files, and click <strong>Ask AI</strong> for analysis.
+          </span>
+        </div>
+      )}
 
       {problemsError && (
         <div
