@@ -272,9 +272,9 @@ create table if not exists public.revoked_tokens (
 create index if not exists idx_revoked_tokens_expires on public.revoked_tokens(expires_at);
 create index if not exists idx_revoked_tokens_user on public.revoked_tokens(user_id);
 
--- 11. Per-user session invalidation timestamps
+-- 11. Per-user session invalidation timestamps (no FK so deletions remain revoked permanently)
 create table if not exists public.user_session_versions (
-  user_id uuid primary key references public.users(id) on delete cascade,
+  user_id uuid primary key,
   invalid_before bigint not null
 );
 
