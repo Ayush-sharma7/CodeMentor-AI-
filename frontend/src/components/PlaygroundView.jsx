@@ -18,6 +18,7 @@ import {
   AlertTriangle,
 } from 'lucide-react'
 import { api } from '../api.js'
+import { loadDraft, saveDraft } from '../draftStorage.js'
 import { downloadTextFile } from '../utils.js'
 import { useToast } from './ToastContext.jsx'
 
@@ -31,6 +32,7 @@ print(greet("Coder"))
 `
 
 export default function PlaygroundView({
+  userId = null,
   initialCode,
   initialProblemId,
   theme = 'dark',
@@ -50,11 +52,7 @@ export default function PlaygroundView({
 
   const [code, setCode] = useState(() => {
     if (initialCode) return initialCode
-    try {
-      return localStorage.getItem('cm_playground_draft') || DEFAULT_PLAYGROUND
-    } catch {
-      return DEFAULT_PLAYGROUND
-    }
+    return loadDraft(userId, 'playground', initialProblemId || '') ?? DEFAULT_PLAYGROUND
   })
   const [stdin, setStdin] = useState('')
   const [showStdin, setShowStdin] = useState(false)
@@ -71,10 +69,28 @@ export default function PlaygroundView({
   const draftsRef = useRef(new Map())
   const selectedProblemIdRef = useRef(selectedProblemId)
   const initializedPropRef = useRef('')
+  const prevUserIdRef = useRef(userId)
 
   useEffect(() => {
     selectedProblemIdRef.current = selectedProblemId
   }, [selectedProblemId])
+
+  // Switch draft namespace cleanly when signing in, signing out, or switching accounts
+  useEffect(() => {
+    if (prevUserIdRef.current !== userId) {
+      prevUserIdRef.current = userId
+      draftsRef.current.clear()
+      const pid = selectedProblemIdRef.current
+      const stored = loadDraft(userId, 'playground', pid)
+      if (stored !== null) {
+        setCode(stored)
+      } else if (!pid) {
+        setCode(DEFAULT_PLAYGROUND)
+      } else if (activeProblemDetail?.starter_code) {
+        setCode(activeProblemDetail.starter_code)
+      }
+    }
+  }, [userId, activeProblemDetail?.starter_code])
 
   const fetchProblems = useCallback(async () => {
     setLoadingProblems(true)
@@ -118,13 +134,7 @@ export default function PlaygroundView({
       setActiveProblemDetail(null)
       setLoadingProblem(false)
       const savedSandbox = draftsRef.current.get('__sandbox__')
-      setCode(typeof savedSandbox === 'string' ? savedSandbox : (() => {
-        try {
-          return localStorage.getItem('cm_playground_draft') || DEFAULT_PLAYGROUND
-        } catch {
-          return DEFAULT_PLAYGROUND
-        }
-      })())
+      setCode(typeof savedSandbox === 'string' ? savedSandbox : (loadDraft(userId, 'playground') ?? DEFAULT_PLAYGROUND))
       return
     }
 
@@ -137,7 +147,7 @@ export default function PlaygroundView({
       if (!mountedRef.current || reqId !== problemReqRef.current) return
       if (res?.problem) {
         setActiveProblemDetail(res.problem)
-        const existingDraft = draftsRef.current.get(pid)
+        const existingDraft = draftsRef.current.get(pid) ?? loadDraft(userId, 'playground', pid)
         setCode(typeof existingDraft === 'string' ? existingDraft : res.problem.starter_code || '')
         setProblemError('')
       } else {
@@ -153,7 +163,7 @@ export default function PlaygroundView({
         setLoadingProblem(false)
       }
     }
-  }, [onProblemChange])
+  }, [onProblemChange, userId])
 
   useEffect(() => {
     if (initialProblemId && initialProblemId !== initializedPropRef.current) {
@@ -178,15 +188,14 @@ export default function PlaygroundView({
     }
   }, [initialCode, initialProblemId])
 
-  useEffect(() => {
-    if (!selectedProblemId) {
-      try {
-        localStorage.setItem('cm_playground_draft', code)
-      } catch {
-        // ignore storage errors
-      }
-    }
-  }, [code, selectedProblemId])
+  // Persisting drafts only on explicit user edits avoids overwriting newly selected problems mid-load
+  const handleCodeChange = (nextVal) => {
+    const next = nextVal || ''
+    const pid = selectedProblemIdRef.current
+    draftsRef.current.set(pid || '__sandbox__', next)
+    saveDraft(userId, 'playground', next, pid)
+    setCode(next)
+  }
 
   const activeProblem = activeProblemDetail || problems.find((p) => p.id === selectedProblemId) || null
   const isHardIsolated = !!health?.sandbox_isolated
@@ -241,14 +250,17 @@ export default function PlaygroundView({
   }
 
   const resetCode = () => {
-    const key = selectedProblemId || '__sandbox__'
+    const pid = selectedProblemIdRef.current
+    const key = pid || '__sandbox__'
     if (activeProblem?.starter_code) {
       draftsRef.current.set(key, activeProblem.starter_code)
+      saveDraft(userId, 'playground', activeProblem.starter_code, pid)
       setCode(activeProblem.starter_code)
       setOutput(null)
       toast.info(`Reset code to "${activeProblem.title}" starter template.`)
     } else {
       draftsRef.current.set(key, DEFAULT_PLAYGROUND)
+      saveDraft(userId, 'playground', DEFAULT_PLAYGROUND, pid)
       setCode(DEFAULT_PLAYGROUND)
       setOutput(null)
       toast.info('Reset editor to default Python snippet.')
@@ -430,7 +442,9 @@ export default function PlaygroundView({
             type="button"
             disabled={!code}
             onClick={() => {
-              draftsRef.current.set(selectedProblemIdRef.current || '__sandbox__', '')
+              const pid = selectedProblemIdRef.current
+              draftsRef.current.set(pid || '__sandbox__', '')
+              saveDraft(userId, 'playground', '', pid)
               setCode('')
               setOutput(null)
             }}
@@ -557,11 +571,7 @@ export default function PlaygroundView({
             language="python"
             theme={theme === 'light' ? 'light' : 'vs-dark'}
             value={code}
-            onChange={(v) => {
-              const next = v || ''
-              draftsRef.current.set(selectedProblemIdRef.current || '__sandbox__', next)
-              setCode(next)
-            }}
+            onChange={handleCodeChange}
             onMount={handleEditorMount}
             options={{
               fontSize: 14,

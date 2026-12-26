@@ -42,7 +42,10 @@ def main() -> None:
             hits = rag.retrieve(case["query"], top_k=3)
             ms = round((time.perf_counter() - t0) * 1000, 1)
             latencies.append(ms)
-            passed = any(h["source"] == case["expected_source"] for h in hits)
+            if case.get("expect_empty"):
+                passed = len(hits) == 0
+            else:
+                passed = any(h["source"] == case["expected_source"] for h in hits)
             if passed:
                 retrieval_hits += 1
             results.append({"id": case["id"], "category": cat, "passed": passed, "ms": ms, "top_source": hits[0]["source"] if hits else "none"})
@@ -104,7 +107,7 @@ def main() -> None:
     report_lines = [
         "# CodeMentor AI — Automated AI Evaluation Report",
         "",
-        f"> **Provider Tested:** `{'gemini' if ai.use_gemini else 'Smart AIML Engine (deterministic fallback)'}`",
+        f"> **Provider Tested:** `{'gemini' if ai.use_gemini else 'Rule-Based Demo Engine (deterministic fallback)'}`",
         f"> **Dataset Size:** {len(dataset)} repeatable cases across explanations, debugging, generation, optimization, review, test cases, RAG retrieval, citations, and prompt injection.",
         "",
         "## Summary Metrics (Measured)",
@@ -134,7 +137,7 @@ def main() -> None:
         r"..\.venv\Scripts\python.exe backend/evals/run_eval.py",
         "```",
         "",
-        "> **Honesty Note:** When `GEMINI_API_KEY` is unset, these metrics measure the deterministic AST + TF-IDF RAG + rule-based Smart AIML Engine. Re-run with `GEMINI_API_KEY` configured to benchmark live Gemini responses and hallucination rate.",
+        "> **Honesty Note:** When `GEMINI_API_KEY` is unset, these metrics measure the deterministic AST + lexical TF-IDF retrieval + rule-based demo engine. Re-run with `GEMINI_API_KEY` configured to benchmark live Gemini responses and hallucination rate.",
     ])
 
     report_path = ROOT / "docs" / "AI_EVAL_REPORT.md"

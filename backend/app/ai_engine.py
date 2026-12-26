@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import difflib
 import json
 import logging
 import re
@@ -45,23 +46,53 @@ except Exception:
         _GENAI_AVAILABLE = False
 
 
+def _build_code_diff(original: str, improved: str | None) -> str:
+    if not original or not improved or original == improved:
+        return ""
+    diff_lines = difflib.unified_diff(
+        original.splitlines(),
+        improved.splitlines(),
+        fromfile="original.py",
+        tofile="suggested.py",
+        lineterm="",
+    )
+    return "\n".join(diff_lines)[:8000]
+
+
 def _detect_nlp_intent(text: str, requested_mode: str) -> Dict[str, Any]:
-    lower = text.lower()
-    keywords = []
-    if any(w in lower for w in ("error", "bug", "fix", "wrong", "crash", "infinite", "exception", "fail")):
-        keywords.append("debugging")
-    if any(w in lower for w in ("fast", "slow", "optimiz", "complex", "big-o", "time", "space", "o(n")):
-        keywords.append("optimization")
-    if any(w in lower for w in ("explain", "understand", "walkthrough", "line", "how does")):
-        keywords.append("explanation")
-    if any(w in lower for w in ("test", "edge case", "boundary", "corner")):
-        keywords.append("testing")
-    if any(w in lower for w in ("write", "generate", "create", "implement", "build")):
-        keywords.append("generation")
+    """Rule-based keyword intent detector (not a trained NLP classifier)."""
+    lower = (text or "").lower()
+    signal_scores: Dict[str, int] = {}
+    rules = {
+        "debug": ("error", "bug", "fix", "wrong", "crash", "infinite", "exception", "fail", "traceback", "broken"),
+        "optimize": ("fast", "slow", "optimiz", "complex", "big-o", "time complexity", "space complexity", "o(n", "bottleneck"),
+        "explain": ("explain", "understand", "walkthrough", "line by line", "how does", "what does"),
+        "review": ("review", "best practice", "clean up", "refactor", "readable", "style", "pep8"),
+        "testcases": ("test", "edge case", "boundary", "corner", "stress test", "unit test"),
+        "generate": ("write", "generate", "create", "implement", "build"),
+    }
+    for intent_name, terms in rules.items():
+        hits = sum(1 for w in terms if w in lower)
+        if hits > 0:
+            signal_scores[intent_name] = hits
+
+    ordered = sorted(signal_scores.items(), key=lambda kv: kv[1], reverse=True)
+    detected_signals = [k for k, _ in ordered] or [requested_mode]
+    primary_intent = detected_signals[0] if ordered else requested_mode
+    secondary_intents = detected_signals[1:] if len(detected_signals) > 1 else []
+    mixed_intent = len(detected_signals) > 1
+    top_hits = ordered[0][1] if ordered else 0
+    total_hits = sum(signal_scores.values())
+    confidence = round(top_hits / max(1, total_hits), 2) if ordered else 0.5
     return {
+        "method": "rule-based",
         "mode": requested_mode,
-        "detected_signals": keywords or [requested_mode],
-        "token_count": len(re.findall(r"\w+", text)),
+        "primary_intent": primary_intent,
+        "secondary_intents": secondary_intents,
+        "detected_signals": detected_signals,
+        "mixed_intent": mixed_intent,
+        "confidence": confidence,
+        "token_count": len(re.findall(r"\w+", text or "")),
     }
 
 
@@ -330,6 +361,16 @@ class AIMentorEngine:
         imp_code = parsed.get("improved_code")
         if isinstance(imp_code, str) and imp_code.strip():
             clean["improved_code"] = imp_code[:12000]
+        if isinstance(parsed.get("root_cause"), str) and parsed["root_cause"].strip():
+            clean["root_cause"] = parsed["root_cause"].strip()[:1000]
+        if isinstance(parsed.get("explanation_of_changes"), str) and parsed["explanation_of_changes"].strip():
+            clean["explanation_of_changes"] = parsed["explanation_of_changes"].strip()[:1000]
+        for list_key in ("edge_cases", "learning_suggestions"):
+            vals = parsed.get(list_key)
+            if isinstance(vals, list):
+                cleaned_list = [str(v).strip()[:300] for v in vals if isinstance(v, str) and v.strip()][:6]
+                if cleaned_list:
+                    clean[list_key] = cleaned_list
         return clean
 
     def run(
@@ -373,15 +414,15 @@ class AIMentorEngine:
                 cached["cache_hit"] = True
                 return cached
 
-        # Step 1: NLP Intent Analysis
+        # Step 1: Rule-Based Intent Detection
         t0 = time.perf_counter()
         nlp = _detect_nlp_intent(f"{prompt}\n{error_output}\n{code}", mode)
         nlp["level"] = norm_level
         trace.append(
             {
-                "step": "NLP Intent Classifier",
+                "step": "Rule-Based Intent Detection",
                 "status": "done",
-                "detail": f"Mode={mode}, level={norm_level}, signals={', '.join(nlp['detected_signals'])}, tokens={nlp['token_count']}",
+                "detail": f"Mode={mode}, level={norm_level}, signals={', '.join(nlp['detected_signals'])}, mixed={nlp['mixed_intent']}, tokens={nlp['token_count']}",
                 "ms": round((time.perf_counter() - t0) * 1000, 1),
             }
         )
@@ -472,7 +513,7 @@ class AIMentorEngine:
             {
                 "step": "Socratic Mentor Synthesis",
                 "status": "done",
-                "detail": f"Generated via {'Google Gemini (' + selected_model + ')' if provider == 'gemini' else 'Built-in Smart AIML Engine'} ({norm_level} mode)",
+                "detail": f"Generated via {'Google Gemini (' + selected_model + ')' if provider == 'gemini' else 'Built-in Rule-Based Demo Engine'} ({norm_level} mode)",
                 "ms": round((time.perf_counter() - t3) * 1000, 1),
             }
         )
@@ -490,7 +531,19 @@ class AIMentorEngine:
                 "estimated": True,
             }
         tutor_steps = self._build_tutor_steps(mode, code, prompt, analysis, result, norm_level)
-        verification_status = "generated" if result.get("improved_code") else "analyzed"
+        improved = result.get("improved_code")
+        verification_status = "generated" if improved else "analyzed"
+        fix_source = "none" if not improved else ("gemini" if provider == "gemini" else "heuristic")
+        code_diff = _build_code_diff(code, improved) if (mode != "generate" and code.strip() and improved) else ""
+        syntax_check = (
+            {
+                "checked": True,
+                "valid": analysis.get("syntax_error") is None,
+                "error": analysis["syntax_error"]["message"] if analysis.get("syntax_error") else None,
+            }
+            if code.strip()
+            else {"checked": False, "valid": None, "error": None}
+        )
 
         result.update(
             {
@@ -504,11 +557,20 @@ class AIMentorEngine:
                 "agent_trace": trace,
                 "tutor_steps": tutor_steps,
                 "verification_status": verification_status,
+                "fix_source": fix_source,
+                "is_verified": False,
+                "verification_note": (
+                    "Suggested code has NOT been executed against tests. Syntax validity alone does not prove logical correctness — verify in Playground."
+                    if improved
+                    else "Static analysis checks syntax and common patterns only; run test cases in Playground to verify functional correctness."
+                ),
+                "syntax_check": syntax_check,
+                "code_diff": code_diff,
                 "usage": usage,
                 "ai_unavailable": ai_unavailable,
                 "ai_error": ai_error,
                 "cache_hit": False,
-                "model_selected": selected_model if provider == "gemini" else "smart-aiml-local",
+                "model_selected": selected_model if provider == "gemini" else "demo-rule-based",
             }
         )
         if cache_key and not ai_unavailable:
@@ -589,14 +651,14 @@ class AIMentorEngine:
 
         trace: List[Dict[str, Any]] = []
 
-        # Step 1: NLP Intent Analysis
+        # Step 1: Rule-Based Intent Detection
         t0 = time.perf_counter()
         nlp = _detect_nlp_intent(f"{prompt}\n{error_output}\n{code}", mode)
         nlp["level"] = norm_level
         tr1 = {
-            "step": "NLP Intent Classifier",
+            "step": "Rule-Based Intent Detection",
             "status": "done",
-            "detail": f"Mode={mode}, level={norm_level}, signals={', '.join(nlp['detected_signals'])}, tokens={nlp['token_count']}",
+            "detail": f"Mode={mode}, level={norm_level}, signals={', '.join(nlp['detected_signals'])}, mixed={nlp['mixed_intent']}, tokens={nlp['token_count']}",
             "ms": round((time.perf_counter() - t0) * 1000, 1),
         }
         trace.append(tr1)
@@ -798,14 +860,14 @@ class AIMentorEngine:
                     yield f"data: {json.dumps({'type': 'reset'})}\n\n"
                 yield f"data: {json.dumps({'type': 'delta', 'text': result.get('summary', '')})}\n\n"
         else:
-            # Non-Gemini local Smart AIML fallback (kept snappy)
+            # Non-Gemini local rule-based demo fallback (kept snappy)
             yield f"data: {json.dumps({'type': 'delta', 'text': result.get('summary', '')})}\n\n"
             stream_completed = True
 
         tr4 = {
             "step": "Socratic Mentor Synthesis",
             "status": "done",
-            "detail": f"Generated via {'Google Gemini (' + selected_model + ')' if provider == 'gemini' else 'Built-in Smart AIML Engine'} ({norm_level} mode)",
+            "detail": f"Generated via {'Google Gemini (' + selected_model + ')' if provider == 'gemini' else 'Built-in Rule-Based Demo Engine'} ({norm_level} mode)",
             "ms": round((time.perf_counter() - t3) * 1000, 1),
         }
         trace.append(tr4)
@@ -828,7 +890,19 @@ class AIMentorEngine:
             tracker["estimated"] = usage["estimated"]
 
         tutor_steps = self._build_tutor_steps(mode, code, prompt, analysis, result, norm_level)
-        verification_status = "generated" if result.get("improved_code") else "analyzed"
+        improved = result.get("improved_code")
+        verification_status = "generated" if improved else "analyzed"
+        fix_source = "none" if not improved else ("gemini" if provider == "gemini" else "heuristic")
+        code_diff = _build_code_diff(code, improved) if (mode != "generate" and code.strip() and improved) else ""
+        syntax_check = (
+            {
+                "checked": True,
+                "valid": analysis.get("syntax_error") is None,
+                "error": analysis["syntax_error"]["message"] if analysis.get("syntax_error") else None,
+            }
+            if code.strip()
+            else {"checked": False, "valid": None, "error": None}
+        )
         result.update(
             {
                 "mode": mode,
@@ -841,11 +915,20 @@ class AIMentorEngine:
                 "agent_trace": trace,
                 "tutor_steps": tutor_steps,
                 "verification_status": verification_status,
+                "fix_source": fix_source,
+                "is_verified": False,
+                "verification_note": (
+                    "Suggested code has NOT been executed against tests. Syntax validity alone does not prove logical correctness — verify in Playground."
+                    if improved
+                    else "Static analysis checks syntax and common patterns only; run test cases in Playground to verify functional correctness."
+                ),
+                "syntax_check": syntax_check,
+                "code_diff": code_diff,
                 "usage": usage,
                 "ai_unavailable": ai_unavailable,
                 "ai_error": ai_error,
                 "cache_hit": False,
-                "model_selected": selected_model if provider == "gemini" else "smart-aiml-local",
+                "model_selected": selected_model if provider == "gemini" else "demo-rule-based",
             }
         )
         # Never cache partial, interrupted, or failed answers
@@ -893,7 +976,7 @@ class AIMentorEngine:
                 "id": 4,
                 "title": "Code Output Status",
                 "content": (
-                    "Suggested code is AI-generated (unverified). Run it in Code Playground to confirm all cases pass."
+                    "Suggested code has not been executed against tests (unverified). Run it in Code Playground to confirm all cases pass."
                     if result.get("improved_code")
                     else "No replacement code generated; inspect the line-by-line review below."
                 ),
@@ -1435,10 +1518,22 @@ class AIMentorEngine:
             opt_t = "O(n)"
         return {
             "summary": summary,
+            "root_cause": (
+                f"Line {findings[0]['line']} ({findings[0]['category']}): {findings[0]['message']}"
+                if findings
+                else (error_output.strip().splitlines()[-1] if error_output.strip() else "")
+            ),
+            "edge_cases": [tc["name"] + (f": {tc['focus']}" if tc.get("focus") else "") for tc in test_cases[:4]],
+            "learning_suggestions": [
+                f"Review '{rag_sources[0]['title']}' ({rag_sources[0]['source']}) for pattern fundamentals."
+                if rag_sources
+                else f"Practice {topics} problems in DSA Learning to reinforce this pattern.",
+                "Test boundary inputs (empty, single-element, duplicates, missing target) in Playground.",
+            ],
             "mentor_note": (
                 f"RAG Context Used: '{rag_sources[0]['title']}' ({rag_sources[0]['source']})"
                 if rag_sources
-                else "Tip: Ask follow-up questions or switch to Playground to verify your fix live."
+                else "Tip: No matching knowledge-base guide exceeded the relevance threshold; ask follow-up questions or verify in Playground."
             ),
             "hints": hints,
             "improved_code": improved_code if improved_code != code else None,

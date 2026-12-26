@@ -358,6 +358,10 @@ export default function InterviewView({ onRefreshDashboard }) {
                     </p>
                   </div>
                 )}
+
+                <p className="text-[11px] text-slate-400 italic">
+                  Note: Mock interview scores and feedback are automated practice aids, not an authoritative assessment of your engineering ability.
+                </p>
               </div>
             )}
           </div>

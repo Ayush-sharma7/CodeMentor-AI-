@@ -163,13 +163,13 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
             <div className="relative flex-1 min-w-0">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
               <label htmlFor="dsa-semantic-search" className="sr-only">
-                Semantic search problems
+                Search problems by keyword (TF-IDF)
               </label>
               <input
                 id="dsa-semantic-search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Semantic search (e.g., shortest path)"
+                placeholder="Keyword search (e.g., shortest path)"
                 className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-8 pr-3 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-400"
               />
             </div>
@@ -221,7 +221,7 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
             <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <span className="text-xs text-cyan-300 font-medium inline-flex items-center gap-1">
                 <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                Semantic Search Matches (TF-IDF Cosine Similarity)
+                Keyword Matches (TF-IDF Cosine Similarity)
               </span>
               <button
                 type="button"
@@ -463,7 +463,7 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
               {detail.similar_problems?.length > 0 && (
                 <div className="pt-3 border-t border-slate-800">
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-cyan-300 mb-2">
-                    Similar Problems (ML Semantic Search)
+                    Similar Problems (TF-IDF Keyword Match)
                   </h4>
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
                     {detail.similar_problems.map((sp) => (

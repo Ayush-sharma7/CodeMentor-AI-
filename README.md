@@ -1,36 +1,71 @@
 # CodeMentor AI
 
-> **Learn to Code. Understand Logic. Master Problem Solving.**
+> **Learn Python. Understand Logic. Master Problem Solving.**
 
 **Live Deployment:** https://codementor-ai-three-ashen.vercel.app
 
-A full-stack, Python-focused AI coding tutor and DSA learning platform built with **React + Vite + Tailwind CSS v4 + Monaco Editor + Recharts** and **Python + FastAPI + Scikit-learn (TF-IDF RAG & Semantic Search)**.
+A full-stack, Python-focused coding tutor and DSA learning platform built with **React + Vite + Tailwind CSS v4 + Monaco Editor + Recharts** and **Python + FastAPI + scikit-learn (lexical TF-IDF retrieval)**.
 
 ---
 
 ## Key Features
-- **AI Coding Workspace (Python)** — Explain, Debug, Optimize, **Code Review**, Generate Code, Generate Test Cases, **Beginner/Intermediate/Advanced** modes, **7-step structured mentor breakdown**, **SSE streaming**, token estimate, explicit *Generated (untested)* badge, RAG citations, Agent Pipeline Trace, and follow-up **Socratic Chat**.
-- **Python Playground & Sandbox** — Monaco editor, custom **`stdin`**, `Ctrl+Enter` run, Copy/Download `.py`/Clear/Reset, automated DSA test grading, readable `error_summary`, and honest isolation status (`docker` | `remote` | `local-restricted`).
-- **DSA Learning (11 Python Topics)** — Arrays, Strings, Searching, Sorting, Recursion, Linked Lists, Stacks, Queues, Trees, Graphs, and Dynamic Programming — 15 verified problems, difficulty filters, per-user status badges, and TF-IDF semantic search.
-- **Dynamic AI Quiz Generator** — Topic-, difficulty-, and count-configurable MCQs with grading, explanations, and history.
-- **AI Interview Prep** — One-question-at-a-time mock interviews with timer, hints, structured rubric evaluation, model answer, and history.
-- **Personalized Learning Roadmap** — Prerequisite-ordered 11-topic roadmap with weak areas and 1-click Practice/Quiz links.
-- **Saved Snippets & Conversation Search** — Bookmark, favorite, search, copy, download, or send snippets straight to Playground/AI Workspace.
-- **Dashboard & Analytics** — Real stored KPIs, **7-Day Learning Activity chart**, Recharts Bar/Radar/Area charts, recently studied topics, streak tracking, **Markdown/JSON Progress Report export**, and in-app **Feedback**.
-- **Accounts & Profile Menu** — Sign Up, Sign In, Demo Student login (`student@codementor.ai` / `demo1234`), Edit Profile, Change Password, Delete Account, and Sign Out.
-- **Modern UX** — **Dark / Light theme toggle**, desktop-collapsible sidebar, **`Ctrl+K` Quick Jump**, skeleton loaders, and ErrorBoundary.
+- **AI Coding Workspace (Python)** — Explicit **Run Mentor** trigger (mode switches never fire API calls), Explain / Debug / Optimize / Code Review / Test Cases / Generate modes, Beginner / Intermediate / Advanced levels, **Cancel** & **New Session** controls, stale-context detection, SSE streaming, unified **code diff preview** with Apply Fix / Dismiss, honest provider badges (**Gemini AI**, **Demo Mode (Rule-Based)**, or **AI Unavailable (Demo Fallback)**), syntax vs. functional correctness notices, AST complexity estimates with confidence & assumptions, RAG citations, admin-only `.md`/`.txt` file upload, and follow-up Socratic Q&A.
+- **Python Playground** — Monaco editor, account-isolated drafts + per-problem draft preservation, custom `stdin`, `Ctrl+Enter` execution, Save / Copy / Download `.py` / Clear / Reset with toast feedback, automated DSA test grading, clear stdout/stderr/test separation, and honest isolation status (`docker` | `remote` | `local-restricted`).
+- **DSA Learning (11 Python Topics)** — Arrays, Strings, Searching, Sorting, Recursion, Linked Lists, Stacks, Queues, Trees, Graphs, and Dynamic Programming — 15 verified problems, difficulty filters, per-user status badges, and **TF-IDF keyword similarity search**.
+- **AI Quiz & Mock Interviews** — Configurable MCQ quizzes with grading/history, plus timed one-question-at-a-time mock interviews with structured practice feedback (with explicit note that automated evaluations are practice aids, not authoritative assessments).
+- **Dashboard, Roadmap, Snippets & Analytics** — Real stored metrics, independent API health & dashboard loading with Retry, URL-synchronized module & `?problem=<id>` routing, prerequisite-ordered roadmap, saved snippets, Markdown/JSON report exports, optional first-time **Quick Onboarding Tour**, **Privacy & Terms** summary, Dark / Light themes, `Ctrl+K` Quick Jump, and Feedback modal.
 
 ---
 
-## Quick Start (Local)
+## Architecture & Folder Structure
+```text
+CodeMentor-AI-/
+├── frontend/                  # React 18 + Vite 6 + Tailwind CSS v4 + Monaco + Recharts
+│   ├── public/favicon.svg     # App icon
+│   ├── index.html             # SEO & Open Graph / Twitter metadata
+│   ├── src/
+│   │   ├── api.js             # Fetch wrapper, timeout/abort, HTTP error normalization, SSE parser
+│   │   ├── draftStorage.js    # Account-namespaced drafts + safe legacy anonymous migration
+│   │   ├── utils.js           # Routing helpers, password policy, chart themes, file download
+│   │   ├── App.jsx            # Shell, URL routing, independent health/dashboard, theme, modals
+│   │   └── components/        # Views, Auth/Profile/Feedback/QuickJump/Onboarding/Legal modals, Toast
+│   └── tests/                 # Vitest + React Testing Library suite
+├── backend/                   # FastAPI + SQLite (dev) / Supabase PostgreSQL (prod)
+│   ├── app/
+│   │   ├── main.py            # REST + SSE routes, auth gates, /api/health & admin diagnostics
+│   │   ├── ai_engine.py       # Gemini integration, rule-based intent detection, diff & fallback engine
+│   │   ├── analyzer.py        # AST static analyzer & complexity estimator (with confidence/assumptions)
+│   │   ├── rag.py             # Heading-aware chunking + overlap + dedup + TF-IDF lexical retrieval
+│   │   ├── recommender.py     # TF-IDF problem matcher & roadmap generator
+│   │   ├── sandbox.py         # Docker / remote / local-restricted Python execution runner
+│   │   ├── auth.py            # scrypt hashing, HMAC-SHA256 session tokens, revocation, quiz seals
+│   │   ├── middleware.py      # Body size enforcement, safe IP resolution, rate limits, security headers
+│   │   ├── db.py              # Local SQLite database layer
+│   │   └── db_supabase.py     # Supabase PostgreSQL database layer
+│   ├── evals/                 # Repeatable AI/RAG evaluation dataset and runner
+│   └── tests/                 # Backend unit, security, streaming, and sandbox tests
+├── docker/                    # Pinned Python 3.12.7 sandbox image (non-root UID 10001) & dev compose
+├── docs/                      # Architecture, demo script, and measured AI_EVAL_REPORT.md
+├── vercel.json                # Root Vercel services config (frontend + backend)
+└── render.yaml                # Render backend deployment blueprint
+```
+
+---
+
+## Local Development Setup
+
+### Prerequisites
+- Node.js 20+ (CI uses Node 22)
+- Python 3.12+ (or compatible Python 3.x)
 
 ### Backend (FastAPI)
 ```powershell
 cd backend
-# Optional: copy .env.example to .env
-..\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
+# Optional: copy .env.example to .env and configure GEMINI_API_KEY / SUPABASE_* if needed
+python -m pip install -r requirements.txt
+python -m uvicorn app.main:app --reload --port 8000
 ```
-Swagger docs: http://127.0.0.1:8000/docs
+API docs: http://127.0.0.1:8000/docs
 
 ### Frontend (React + Vite)
 ```powershell
@@ -38,33 +73,67 @@ cd frontend
 npm install
 npm run dev
 ```
-App: http://localhost:5173
+App: http://localhost:5173 (Vite proxies `/api` to `http://127.0.0.1:8000`).
 
-### Run Automated Tests & Production Build
+---
+
+## Environment Variables
+See [backend/.env.example](backend/.env.example), [backend/.env.production.example](backend/.env.production.example), and [frontend/.env.example](frontend/.env.example).
+
+Key backend variables:
+- `ENV` (`development` | `production`)
+- `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_LITE_MODEL` (optional locally; when unset, backend runs in **Demo Mode** with rule-based logic)
+- `AUTH_SECRET` (required min 32 chars in production)
+- `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `REQUIRE_PERSISTENT_DB=true`
+- `SANDBOX_MODE` (`local` | `docker` | `remote`), `REQUIRE_ISOLATED_SANDBOX=true`, `REMOTE_SANDBOX_URL`, `REMOTE_SANDBOX_API_KEY`
+- `ALLOW_DEMO_LOGIN` (defaults to `false` in production, `true` in development; frontend reads backend `/api/health`'s `demo_login_enabled` flag and fails closed)
+- `ADMIN_API_KEY`, `ADMIN_EMAILS` (admin-only RAG upload, diagnostics, metrics)
+- `FRONTEND_ORIGINS` (explicit allowed CORS origins)
+
+Key frontend variables:
+- `VITE_API_URL` (leave empty for local Vite proxy or same-origin Vercel services; set to deployed FastAPI URL without trailing slash when hosting separately)
+- `VITE_ENABLE_DEMO_LOGIN` (optional client override; cannot enable demo login if backend `ALLOW_DEMO_LOGIN=false`)
+
+**Never expose `GEMINI_API_KEY`, `AUTH_SECRET`, `ADMIN_API_KEY`, or `SUPABASE_SERVICE_ROLE_KEY` in frontend code.**
+
+---
+
+## Testing & Verification Commands
 ```powershell
-# Full backend test suite (API, security hardening, and critical bugfix tests)
-..\.venv\Scripts\python.exe -m unittest discover -s backend/tests -v
+# Frontend lint (ESLint + secret/unsafe pattern scan)
+cd frontend
+npm run lint
+
+# Frontend unit & component tests (Vitest)
+npm test
 
 # Frontend production build
-cd frontend
 npm run build
+
+# Backend analyzer, RAG, AI engine, and sandbox unit tests (no httpx2 required)
+cd ..
+python -m unittest backend/tests/test_analyzer_rag_engine.py -v
+
+# Full backend integration & security suite (requires Starlette TestClient HTTP dep)
+python -m unittest discover -s backend/tests -v
+
+# Repeatable AI/RAG evaluation report
+python backend/evals/run_eval.py
 ```
 
 ---
 
-## Team-of-5 Ownership Guide
-| Role | Primary Files |
-|---|---|
-| UI/UX & Shell | `frontend/src/index.css`, `App.jsx`, `DashboardView.jsx`, `ProfileMenu.jsx`, `Skeleton.jsx`, `QuickJumpModal.jsx` |
-| Workspace & Playground | `AssistantView.jsx`, `PlaygroundView.jsx`, `SnippetsView.jsx` |
-| Learning Modules | `DsaLearningView.jsx`, `QuizView.jsx`, `InterviewView.jsx`, `RoadmapView.jsx`, `backend/app/dsa_data.py`, `learning_bank.py` |
-| Backend, Auth & DB | `backend/app/main.py`, `auth.py`, `config.py`, `middleware.py`, `db.py`, `db_supabase.py`, `backend/supabase_schema.sql` |
-| AI, RAG & Sandbox | `backend/app/ai_engine.py`, `analyzer.py`, `rag.py`, `recommender.py`, `sandbox.py`, `knowledge_base/` |
+## Deployment Notes
+- **Vercel (`vercel.json` / `frontend/vercel.json`)**: Routes `/api/(.*)` to the FastAPI backend service and `/(.*)` to the SPA `index.html` so direct route refreshes (`/assistant`, `/playground?problem=two-sum`, etc.) work cleanly.
+- **Render (`render.yaml`)**: Runs FastAPI with `ENV=production`, `REQUIRE_PERSISTENT_DB=true`, `REQUIRE_ISOLATED_SANDBOX=true`, `SANDBOX_MODE=remote`, and `ALLOW_DEMO_LOGIN=false`.
+- **Docker sandbox (`docker/sandbox.Dockerfile`)**: Pinned to `python:3.12.7-slim` running as non-root `10001:10001` with `--network none`, `--ipc=none`, `--read-only`, `--cap-drop=ALL`, `no-new-privileges`, memory/CPU/PID limits, and output caps.
 
 ---
 
-## Environment & Security Notes
-- See [backend/.env.example](backend/.env.example) (dev) and [backend/.env.production.example](backend/.env.production.example) (prod).
-- **Database Persistence (9 tables):** Both SQLite (`LocalDatabase`, local dev) and Supabase PostgreSQL (`SupabaseDatabase` in [backend/app/db_supabase.py](backend/app/db_supabase.py)) implement the full 9-table contract (`users`, `problems`, `submissions`, `learning_progress`, `quiz_results`, `ai_history`, `interview_sessions`, `saved_snippets`, `feedback`). Run [backend/supabase_schema.sql](backend/supabase_schema.sql) and set `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`. Set `REQUIRE_PERSISTENT_DB=true` in production to fail startup instead of falling back to SQLite. `/api/health` always reports the **actual** active provider (`db_provider`), live `db_healthy`, and `db_table_count: 9`.
-- **Code Execution Isolation:** Use `docker compose -f docker/docker-compose.yml up --build` (`SANDBOX_MODE=docker`) or configure `REMOTE_SANDBOX_URL` (`SANDBOX_MODE=remote`) for hard OS isolation. `SANDBOX_MODE=docker` **never** falls back silently to local Python — missing Docker or daemon startup errors (exit `125`/`126`/`127`) return HTTP `503`. Set `REQUIRE_ISOLATED_SANDBOX=true` in production to block `local-restricted` execution with HTTP `503`. Both normal runs and automated test grading share a bounded concurrency semaphore (`SANDBOX_MAX_CONCURRENCY`, queue timeout `SANDBOX_QUEUE_TIMEOUT_SECONDS`, HTTP `429` when busy).
-- **API Keys:** Never expose `GEMINI_API_KEY`, `AUTH_SECRET`, or `SUPABASE_SERVICE_ROLE_KEY` in frontend code.
+## Known Limitations & Security Notes
+- **Session token storage**: Bearer tokens are currently stored in `localStorage`. Migrating to `HttpOnly; Secure; SameSite` cookies requires coordinated backend cookie, CSRF, CORS, and Vercel/Render cross-origin configuration.
+- **Lexical retrieval**: Problem matching and knowledge-base retrieval use scikit-learn **TF-IDF + cosine similarity** (keyword/lexical matching), not dense embedding semantic search.
+- **Rule-based intent detection**: Intent detection uses keyword rules (not a trained NLP classifier).
+- **Complexity estimates**: AST-based complexity results are heuristic estimates with explicit confidence/assumptions, not formal proofs.
+- **Fallback fixes**: When Gemini is unavailable or unconfigured, rule-based heuristic fixes are shown unverified with a diff preview and must be tested in the Playground.
+- **Privacy & Terms**: The in-app summary accurately describes current behavior; retention periods, feedback anonymization policy, legal jurisdiction, and contact details require confirmation by the project owner before public launch.

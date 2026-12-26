@@ -21,8 +21,16 @@ import DsaLearningView from '../src/components/DsaLearningView.jsx'
 import InterviewView from '../src/components/InterviewView.jsx'
 import PlaygroundView from '../src/components/PlaygroundView.jsx'
 import QuizView from '../src/components/QuizView.jsx'
+import OnboardingModal from '../src/components/OnboardingModal.jsx'
+import LegalModal from '../src/components/LegalModal.jsx'
 import { ToastProvider, useToast } from '../src/components/ToastContext.jsx'
-import { api } from '../src/api.js'
+import { api, consumeSSEStream, extractSSEEvents, formatHttpErrorMessage } from '../src/api.js'
+import {
+  clearUserDrafts,
+  loadDraft,
+  resetDraftMigrationForTests,
+  saveDraft,
+} from '../src/draftStorage.js'
 import {
   formatErrorDetail,
   formatTimer,
@@ -37,6 +45,7 @@ import {
 afterEach(() => {
   vi.restoreAllMocks()
   localStorage.clear()
+  resetDraftMigrationForTests()
   window.history.replaceState({}, '', '/')
 })
 
@@ -305,6 +314,101 @@ describe('AuthModal accessibility', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(onClose).toHaveBeenCalledTimes(1)
   })
+
+  it('hides demo login when backend disables it and shows it only when backend enables it', () => {
+    const { rerender } = render(
+      <ToastProvider>
+        <AuthModal open={true} initialMode="signin" demoLoginEnabled={false} onClose={vi.fn()} onSuccess={vi.fn()} />
+      </ToastProvider>
+    )
+    expect(screen.queryByRole('button', { name: /Continue as Demo Student/i })).not.toBeInTheDocument()
+
+    rerender(
+      <ToastProvider>
+        <AuthModal open={true} initialMode="signin" demoLoginEnabled={true} onClose={vi.fn()} onSuccess={vi.fn()} />
+      </ToastProvider>
+    )
+    expect(screen.getByRole('button', { name: /Continue as Demo Student/i })).toBeInTheDocument()
+  })
+})
+
+describe('Account-scoped draft storage', () => {
+  it('isolates drafts across two accounts, migrates legacy keys to anon only, and deletes only target user', () => {
+    localStorage.setItem('cm_assistant_draft', 'print("legacy anon")')
+    resetDraftMigrationForTests()
+
+    expect(loadDraft(null, 'assistant')).toBe('print("legacy anon")')
+    expect(localStorage.getItem('cm_assistant_draft')).toBeNull()
+    expect(loadDraft('user-a', 'assistant')).toBeNull()
+
+    saveDraft('user-a', 'assistant', 'print("alice")')
+    saveDraft('user-b', 'assistant', 'print("bob")')
+    saveDraft('user-a', 'playground', 'def solve(): return 1', 'two-sum')
+    saveDraft('user-b', 'playground', 'def solve(): return 2', 'two-sum')
+
+    expect(loadDraft('user-a', 'assistant')).toBe('print("alice")')
+    expect(loadDraft('user-b', 'assistant')).toBe('print("bob")')
+    expect(loadDraft('user-a', 'playground', 'two-sum')).toBe('def solve(): return 1')
+    expect(loadDraft('user-b', 'playground', 'two-sum')).toBe('def solve(): return 2')
+
+    // Deleting user-a clears ONLY user-a drafts
+    clearUserDrafts('user-a')
+    expect(loadDraft('user-a', 'assistant')).toBeNull()
+    expect(loadDraft('user-a', 'playground', 'two-sum')).toBeNull()
+    expect(loadDraft('user-b', 'assistant')).toBe('print("bob")')
+    expect(loadDraft(null, 'assistant')).toBe('print("legacy anon")')
+  })
+})
+
+describe('SSE parser and HTTP error normalization', () => {
+  it('parses partial chunks, CRLF, multiline data, comments, malformed JSON, and trailing buffer', async () => {
+    const encoder = new TextEncoder()
+    const chunks = [
+      ': keep-alive\r\n\r\ndata: {"type":"status","step":"Init',
+      'ial"}\r\n\r\ndata: not-json\r\n\r\ndata: {"type":"delta",\ndata: "text":"hi"}\n\n',
+      'data: {"type":"done","result":{"ok":true}}',
+    ]
+    let idx = 0
+    const fakeReader = {
+      read: async () => {
+        if (idx >= chunks.length) return { value: undefined, done: true }
+        return { value: encoder.encode(chunks[idx++]), done: false }
+      },
+      releaseLock: vi.fn(),
+    }
+    const received = []
+    const finalRes = await consumeSSEStream(fakeReader, (e) => received.push(e))
+    expect(received.map((e) => e.type)).toEqual(['status', 'delta', 'done'])
+    expect(received[0].step).toBe('Initial')
+    expect(received[1].text).toBe('hi')
+    expect(finalRes).toEqual({ ok: true })
+    expect(fakeReader.releaseLock).toHaveBeenCalledTimes(1)
+    expect(extractSSEEvents('\r\n\r\n', true).events).toEqual([])
+  })
+
+  it('formats standard HTTP status errors and Retry-After cleanly', () => {
+    expect(formatHttpErrorMessage(401, '')).toMatch(/session expired/i)
+    expect(formatHttpErrorMessage(403, '')).toMatch(/permission/i)
+    expect(formatHttpErrorMessage(404, '')).toMatch(/not found/i)
+    expect(formatHttpErrorMessage(429, 'Slow down', '15')).toBe('Slow down (retry in 15s)')
+    expect(formatHttpErrorMessage(502, '')).toMatch(/Server error \(502\)/i)
+  })
+})
+
+describe('OnboardingModal and LegalModal accessibility', () => {
+  it('renders OnboardingModal steps and LegalModal tabs cleanly', () => {
+    const onClose = vi.fn()
+    const { rerender } = render(<OnboardingModal open={true} onClose={onClose} onQuickAction={vi.fn()} />)
+    expect(screen.getByRole('dialog')).toHaveAttribute('aria-modal', 'true')
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/i }))
+    expect(screen.getByText(/Step 2 of 4/i)).toBeInTheDocument()
+
+    rerender(<LegalModal open={true} onClose={onClose} />)
+    expect(screen.getByRole('dialog')).toHaveAttribute('aria-modal', 'true')
+    expect(screen.getByText(/External AI provider transmission/i)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: /Terms of Use/i }))
+    expect(screen.getByText(/Educational purpose/i)).toBeInTheDocument()
+  })
 })
 
 describe('AssistantView (AI Workspace)', () => {
@@ -376,11 +480,72 @@ describe('AssistantView (AI Workspace)', () => {
     expect(streamSpy).toHaveBeenCalledTimes(1)
     expect(screen.getByText('First successful analysis.')).toBeInTheDocument()
 
-    // Non-empty code, second call fails -> error shown, previous result preserved
+    // Non-empty DIFFERENT code -> clears stale result from previous context before running
     fireEvent.change(screen.getByTestId('monaco-editor'), { target: { value: 'print(1)' } })
     fireEvent.click(screen.getByRole('button', { name: /Run Mentor \(Debug\)/i }))
     await waitFor(() => expect(screen.getAllByText(/Temporary backend error/i).length).toBeGreaterThanOrEqual(1))
-    expect(screen.getByText('First successful analysis.')).toBeInTheDocument()
+    expect(screen.queryByText('First successful analysis.')).not.toBeInTheDocument()
+  })
+
+  it('supports cancelling an active request, New Session, diff accept/dismiss, and honest Demo Mode badge', async () => {
+    vi.spyOn(api, 'presets').mockResolvedValue({ presets: [] })
+    vi.spyOn(api, 'knowledge').mockResolvedValue({ documents: [] })
+    let rejectCanceled
+    vi.spyOn(api, 'assistantStream')
+      .mockImplementationOnce(
+        (_payload, _onEvent, opts) =>
+          new Promise((_resolve, reject) => {
+            rejectCanceled = reject
+            opts?.signal?.addEventListener('abort', () => {
+              const err = new Error('Aborted')
+              err.name = 'AbortError'
+              reject(err)
+            })
+          })
+      )
+      .mockResolvedValueOnce({
+        mode: 'debug',
+        level: 'beginner',
+        provider: 'demo',
+        fix_source: 'heuristic',
+        is_verified: false,
+        code_diff: '--- original.py\n+++ suggested.py\n-left = mid\n+left = mid + 1',
+        improved_code: 'left = mid + 1',
+        syntax_check: { checked: true, valid: true, error: null },
+        verification_note: 'Not executed against tests.',
+        summary: 'Heuristic debug result.',
+        hints: [],
+      })
+
+    render(
+      <ToastProvider>
+        <AssistantView isAdmin={false} onOpenInPlayground={vi.fn()} onRefreshDashboard={vi.fn()} />
+      </ToastProvider>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Run Mentor \(Debug\)/i }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /Cancel/i })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: /Cancel/i }))
+    await waitFor(() => expect(screen.getByText(/Analysis was cancelled/i)).toBeInTheDocument())
+    expect(typeof rejectCanceled).toBe('function')
+
+    fireEvent.click(screen.getByRole('button', { name: /Run Mentor \(Debug\)/i }))
+    await waitFor(() => expect(screen.getByText('Heuristic debug result.')).toBeInTheDocument())
+    expect(screen.getByText(/Demo Mode \(Rule-Based\)/i)).toBeInTheDocument()
+    expect(screen.getByText(/Heuristic suggestion \(unverified\)/i)).toBeInTheDocument()
+    expect(screen.getByLabelText(/Unified diff/i)).toHaveTextContent('+left = mid + 1')
+
+    // Editing code shows stale indicator
+    fireEvent.change(screen.getByTestId('monaco-editor'), { target: { value: 'print("changed")' } })
+    expect(screen.getByText(/Code changed since this analysis/i)).toBeInTheDocument()
+
+    // Dismiss suggestion hides suggested block
+    fireEvent.click(screen.getByRole('button', { name: /^Dismiss$/i }))
+    expect(screen.queryByLabelText(/Unified diff/i)).not.toBeInTheDocument()
+
+    // New Session clears result completely
+    fireEvent.click(screen.getByRole('button', { name: /New Session/i }))
+    expect(screen.queryByText('Heuristic debug result.')).not.toBeInTheDocument()
   })
 
   it('shows file upload picker for admins and hides upload UI for non-admins', async () => {
@@ -615,7 +780,7 @@ describe('AI unavailable badges', () => {
     await waitFor(() => expect(screen.getByText(/Explained code/i)).toBeInTheDocument())
     fireEvent.change(screen.getByPlaceholderText(/Ask a follow-up question/i), { target: { value: 'Why?' } })
     fireEvent.submit(screen.getByPlaceholderText(/Ask a follow-up question/i).closest('form'))
-    await waitFor(() => expect(screen.getByText('AI unavailable')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('AI Unavailable (Demo Fallback)')).toBeInTheDocument())
     expect(screen.getByText('Offline Socratic hint.')).toBeInTheDocument()
   })
 
@@ -714,6 +879,6 @@ describe('AI unavailable badges', () => {
       resolveStream(fallback)
     })
     await waitFor(() => expect(screen.getByText('Clean fallback summary.')).toBeInTheDocument())
-    expect(screen.getByText('AI unavailable')).toBeInTheDocument()
+    expect(screen.getByText('AI Unavailable (Demo Fallback)')).toBeInTheDocument()
   })
 })

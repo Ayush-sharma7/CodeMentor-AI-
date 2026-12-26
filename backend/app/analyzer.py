@@ -6,7 +6,7 @@ from typing import Any, Dict, List
 
 
 class LoopDepthVisitor(ast.NodeVisitor):
-    """Estimates structural loop nesting, recursion, and common Python smells."""
+    """Estimates structural loop nesting, recursion, sorting, and common Python patterns."""
 
     def __init__(self) -> None:
         self.current_loop_depth = 0
@@ -14,27 +14,31 @@ class LoopDepthVisitor(ast.NodeVisitor):
         self.functions: List[str] = []
         self.current_func: str | None = None
         self.recursive_funcs: List[str] = []
+        self.recursive_call_counts: Dict[str, int] = {}
         self.has_memo = False
         self.findings: List[Dict[str, Any]] = []
         self.uses_dict_or_set = False
         self.uses_deque = False
         self.uses_sort = False
+        self.sort_in_loop = False
         self.has_binary_mid = False
         self.loop_lines: List[int] = []
+        self.for_loop_count = 0
+        self.while_loop_count = 0
+        self.has_constant_range_loop = False
         self.in_loop = False
+        self.external_calls: List[str] = []
 
     def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         self.functions.append(node.name)
         prev = self.current_func
         self.current_func = node.name
 
-        # Check decorators for memoization
         for dec in node.decorator_list:
             dec_str = ast.unparse(dec) if hasattr(ast, "unparse") else ""
             if "cache" in dec_str or "lru_cache" in dec_str:
                 self.has_memo = True
 
-        # Mutable default arguments check
         for default in list(node.args.defaults) + list(filter(None, node.args.kw_defaults)):
             if isinstance(default, (ast.List, ast.Dict, ast.Set)):
                 self.findings.append(
@@ -47,7 +51,6 @@ class LoopDepthVisitor(ast.NodeVisitor):
                     }
                 )
 
-        # Check early return directly inside a for/while loop (common beginner bug)
         for child in node.body:
             if isinstance(child, (ast.For, ast.While)):
                 for stmt in child.body:
@@ -68,7 +71,20 @@ class LoopDepthVisitor(ast.NodeVisitor):
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self.visit_FunctionDef(node)
 
+    def _is_constant_range(self, iter_node: ast.AST) -> bool:
+        if (
+            isinstance(iter_node, ast.Call)
+            and isinstance(iter_node.func, ast.Name)
+            and iter_node.func.id == "range"
+            and iter_node.args
+        ):
+            return all(isinstance(arg, ast.Constant) and isinstance(arg.value, int) for arg in iter_node.args)
+        return False
+
     def visit_For(self, node: ast.For) -> None:
+        self.for_loop_count += 1
+        if self._is_constant_range(node.iter):
+            self.has_constant_range_loop = True
         self.current_loop_depth += 1
         self.max_loop_depth = max(self.max_loop_depth, self.current_loop_depth)
         self.loop_lines.append(node.lineno)
@@ -79,6 +95,7 @@ class LoopDepthVisitor(ast.NodeVisitor):
         self.current_loop_depth -= 1
 
     def visit_While(self, node: ast.While) -> None:
+        self.while_loop_count += 1
         self.current_loop_depth += 1
         self.max_loop_depth = max(self.max_loop_depth, self.current_loop_depth)
         self.loop_lines.append(node.lineno)
@@ -114,18 +131,32 @@ class LoopDepthVisitor(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         if isinstance(node.func, ast.Name):
-            if self.current_func and node.func.id == self.current_func:
+            fname = node.func.id
+            if self.current_func and fname == self.current_func:
                 if self.current_func not in self.recursive_funcs:
                     self.recursive_funcs.append(self.current_func)
-            if node.func.id in {"dict", "set", "Counter", "defaultdict"}:
+                self.recursive_call_counts[self.current_func] = self.recursive_call_counts.get(self.current_func, 0) + 1
+            elif fname not in {
+                "len", "range", "print", "enumerate", "zip", "min", "max", "sum", "abs", "int",
+                "str", "float", "bool", "list", "dict", "set", "tuple", "sorted", "reversed",
+                "append", "Counter", "defaultdict", "deque", "any", "all", "isinstance", "type",
+            } and fname not in self.functions:
+                if fname not in self.external_calls:
+                    self.external_calls.append(fname)
+
+            if fname in {"dict", "set", "Counter", "defaultdict"}:
                 self.uses_dict_or_set = True
-            if node.func.id == "deque":
+            if fname == "deque":
                 self.uses_deque = True
-            if node.func.id == "sorted":
+            if fname == "sorted":
                 self.uses_sort = True
+                if self.in_loop:
+                    self.sort_in_loop = True
         elif isinstance(node.func, ast.Attribute):
             if node.func.attr == "sort":
                 self.uses_sort = True
+                if self.in_loop:
+                    self.sort_in_loop = True
             if node.func.attr == "pop" and node.args:
                 if isinstance(node.args[0], ast.Constant) and node.args[0].value == 0:
                     self.findings.append(
@@ -224,6 +255,11 @@ def analyze_code(code: str, language: str = "python") -> Dict[str, Any]:
     syntax_error: Dict[str, Any] | None = None
     estimated_time = "O(1)"
     estimated_space = "O(1)"
+    complexity_confidence = "medium"
+    complexity_uncertain = False
+    complexity_explanation = "Estimate derived from static AST pattern heuristics (not a formal mathematical proof)."
+    complexity_assumptions: List[str] = ["Input size is denoted by n."]
+    detected_patterns: List[str] = []
     detected_topics: List[str] = []
     functions: List[str] = []
     recursive_funcs: List[str] = []
@@ -274,35 +310,128 @@ def analyze_code(code: str, language: str = "python") -> Dict[str, Any]:
                         }
                     )
 
-            # Time complexity estimate
-            if visitor.recursive_funcs and not visitor.has_memo:
-                if code.count(f"{visitor.recursive_funcs[0]}(") >= 3:
+            # Time complexity estimate with honest explanation & confidence
+            if visitor.recursive_funcs:
+                detected_patterns.append("recursion")
+                if visitor.has_memo:
+                    detected_patterns.append("memoization")
+                rec_name = visitor.recursive_funcs[0]
+                rec_calls = visitor.recursive_call_counts.get(rec_name, 1)
+                if not visitor.has_memo and rec_calls >= 2:
                     estimated_time = "O(2^n)"
+                    complexity_confidence = "low"
+                    complexity_uncertain = True
+                    complexity_explanation = (
+                        f"Estimated exponential time because `{rec_name}` makes {rec_calls} self-recursive calls without memoization."
+                    )
+                    complexity_assumptions.append("Assumes subproblems are not halved or cached; exact branching factor depends on recursion depth.")
                     findings.append(
                         {
-                            "line": _find_line(lines, f"def {visitor.recursive_funcs[0]}"),
+                            "line": _find_line(lines, f"def {rec_name}"),
                             "severity": "warning",
                             "category": "Unmemoized Branching Recursion",
-                            "message": f"`{visitor.recursive_funcs[0]}` appears to make multiple recursive calls without memoization.",
+                            "message": f"`{rec_name}` appears to make multiple recursive calls without memoization.",
                             "fix": "Cache results with `@functools.lru_cache` or convert to bottom-up Dynamic Programming.",
                         }
                     )
                 else:
                     estimated_time = "O(n)"
+                    complexity_confidence = "low"
+                    complexity_uncertain = True
+                    complexity_explanation = (
+                        f"Estimated linear recursive complexity for `{rec_name}`"
+                        + (" with memoization/caching detected." if visitor.has_memo else " based on single recursive call per frame.")
+                    )
+                    complexity_assumptions.append("Assumes each recursive step shrinks the problem by a constant amount rather than dividing it.")
                 estimated_space = "O(n)"
-            elif visitor.has_binary_mid and max_loop_depth == 1 and "while" in code:
+                complexity_assumptions.append("Recursion call stack grows linearly with recursion depth.")
+            elif visitor.has_binary_mid and max_loop_depth == 1 and visitor.while_loop_count >= 1:
+                detected_patterns.append("binary_halving")
                 estimated_time = "O(log n)"
+                complexity_confidence = "medium"
+                complexity_explanation = (
+                    "Detected a `while` loop computing a midpoint with `// 2`, which typically indicates binary-search halving."
+                )
+                complexity_assumptions.append("Assumes the search interval actually halves on every iteration and never stalls.")
+            elif visitor.sort_in_loop:
+                detected_patterns.extend(["sorting", "sort_in_loop"])
+                estimated_time = "O(n^2 log n)"
+                complexity_confidence = "low"
+                complexity_uncertain = True
+                complexity_explanation = (
+                    "Detected `sort()`/`sorted()` called inside a loop. If the outer loop scales with n and inner data scales with n, work grows as O(n² log n)."
+                )
+                complexity_assumptions.append("Assumes both outer loop iterations and sorted collection size scale with n.")
             elif max_loop_depth >= 3:
+                detected_patterns.append("nested_loops_3plus")
                 estimated_time = "O(n^3)"
+                complexity_confidence = "low" if visitor.has_constant_range_loop else "medium"
+                complexity_uncertain = True
+                complexity_explanation = (
+                    f"Detected loop nesting depth of {max_loop_depth} (lines {visitor.loop_lines[:4]}), suggesting cubic growth if every loop scales with n."
+                )
+                complexity_assumptions.append("Assumes each nested loop executes O(n) times; constant-bounded loops lower actual complexity.")
             elif max_loop_depth == 2:
+                detected_patterns.append("nested_loops_2")
                 estimated_time = "O(n^2)"
+                complexity_confidence = "low" if visitor.has_constant_range_loop else "medium"
+                complexity_uncertain = bool(visitor.has_constant_range_loop or visitor.while_loop_count > 0)
+                complexity_explanation = (
+                    f"Detected 2 levels of nested loops (lines {visitor.loop_lines[:3]}), commonly O(n²) when both depend on input size n."
+                )
+                complexity_assumptions.append("Assumes inner and outer loops both scale with n (not fixed constant bounds or two-pointer shrinkage).")
             elif visitor.uses_sort and max_loop_depth <= 1:
+                detected_patterns.append("sorting")
                 estimated_time = "O(n log n)"
+                complexity_confidence = "medium"
+                complexity_explanation = (
+                    "Detected Python's Timsort (`sorted()` / `.sort()`), which runs in O(n log n) worst-case time."
+                )
+                complexity_assumptions.append("Assumes sorting dominates any separate linear loop and comparisons are O(1).")
             elif max_loop_depth == 1:
+                detected_patterns.append("single_loop")
                 estimated_time = "O(n)"
+                if visitor.has_constant_range_loop and visitor.while_loop_count == 0:
+                    complexity_uncertain = True
+                    complexity_confidence = "low"
+                    complexity_explanation = (
+                        "Detected a single loop with a constant `range(...)` bound — actual runtime may be O(1) if the bound does not depend on input size."
+                    )
+                elif visitor.while_loop_count > 0:
+                    complexity_uncertain = True
+                    complexity_confidence = "low"
+                    detected_patterns.append("while_loop_unbounded")
+                    complexity_explanation = (
+                        "Detected a single `while` loop without an obvious binary halving pattern; estimated as O(n)."
+                    )
+                    complexity_assumptions.append("Assumes the `while` loop advances toward termination in O(n) steps.")
+                else:
+                    complexity_confidence = "medium"
+                    complexity_explanation = (
+                        f"Detected a single loop (line {visitor.loop_lines[0]}), suggesting linear growth with the iterable length."
+                    )
+                    complexity_assumptions.append("Assumes operations inside the loop run in O(1) average time.")
+            else:
+                detected_patterns.append("constant_statements")
+                estimated_time = "O(1)"
+                complexity_confidence = "high" if not visitor.external_calls else "low"
+                complexity_uncertain = bool(visitor.external_calls)
+                complexity_explanation = (
+                    "No loops, recursion, or sorting calls were found in the AST."
+                    if not visitor.external_calls
+                    else f"No loops or recursion found directly, but external/helper call(s) ({', '.join(visitor.external_calls[:3])}) could have non-constant cost."
+                )
 
             if visitor.uses_dict_or_set or visitor.uses_deque:
+                detected_patterns.append("hashmap_or_set" if visitor.uses_dict_or_set else "deque")
                 estimated_space = "O(n)"
+                complexity_assumptions.append("Auxiliary space accounts for dict/set/deque allocations that may grow with input size.")
+
+            if visitor.external_calls and estimated_time != "O(1)":
+                complexity_uncertain = True
+                complexity_assumptions.append(
+                    f"Assumes unanalyzed call(s) ({', '.join(visitor.external_calls[:3])}) do not add higher-order hidden complexity."
+                )
 
             # Detect DSA topics for RAG routing
             lower = code.lower()
@@ -332,6 +461,11 @@ def analyze_code(code: str, language: str = "python") -> Dict[str, Any]:
                 "message": exc.msg,
                 "text": (exc.text or "").strip(),
             }
+            estimated_time = "Unknown"
+            estimated_space = "Unknown"
+            complexity_confidence = "low"
+            complexity_uncertain = True
+            complexity_explanation = "Cannot estimate complexity reliably until the Python SyntaxError is fixed."
             findings.append(
                 {
                     "line": exc.lineno or 1,
@@ -343,21 +477,13 @@ def analyze_code(code: str, language: str = "python") -> Dict[str, Any]:
             )
             detected_topics = ["Debugging"]
     else:
-        # Lightweight heuristic analysis for JS / C++ / Java
         loop_count = len(re.findall(r"\b(for|while)\s*\(", code))
         max_loop_depth = min(loop_count, 3)
         estimated_time = "O(n^2)" if loop_count >= 2 else ("O(n)" if loop_count == 1 else "O(1)")
         estimated_space = "O(n)" if re.search(r"\b(Map|Set|HashMap|unordered_map|vector|dp)\b", code) else "O(1)"
-        if "var " in code and "for" in code and "setTimeout" in code:
-            findings.append(
-                {
-                    "line": _find_line(lines, "var "),
-                    "severity": "warning",
-                    "category": "Async Loop Closure Bug",
-                    "message": "`var` is function-scoped, so async callbacks see the final loop value.",
-                    "fix": "Replace `var` with block-scoped `let`.",
-                }
-            )
+        complexity_confidence = "low"
+        complexity_uncertain = True
+        complexity_explanation = "Regex-only rough estimate (full AST analysis is only available for Python)."
         detected_topics = ["Arrays"]
 
     return {
@@ -369,6 +495,11 @@ def analyze_code(code: str, language: str = "python") -> Dict[str, Any]:
         "max_loop_depth": max_loop_depth,
         "estimated_time_complexity": estimated_time,
         "estimated_space_complexity": estimated_space,
+        "complexity_confidence": complexity_confidence,
+        "complexity_uncertain": complexity_uncertain,
+        "complexity_explanation": complexity_explanation,
+        "complexity_assumptions": complexity_assumptions,
+        "detected_patterns": detected_patterns,
         "detected_topics": detected_topics,
         "syntax_error": syntax_error,
         "findings": findings,

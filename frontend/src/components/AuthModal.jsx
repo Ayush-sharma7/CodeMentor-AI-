@@ -5,7 +5,14 @@ import { validatePasswordClient } from '../utils.js'
 import { useModalAccessibility } from '../hooks/useModalAccessibility.js'
 import { useToast } from './ToastContext.jsx'
 
-export default function AuthModal({ open, initialMode = 'signin', onClose, onSuccess }) {
+export default function AuthModal({
+  open,
+  initialMode = 'signin',
+  demoLoginEnabled = false,
+  onOpenLegal,
+  onClose,
+  onSuccess,
+}) {
   const toast = useToast()
   const [mode, setMode] = useState(initialMode)
   const [fullName, setFullName] = useState('')
@@ -259,7 +266,7 @@ export default function AuthModal({ open, initialMode = 'signin', onClose, onSuc
             </button>
           </form>
 
-          {import.meta.env.VITE_ENABLE_DEMO_LOGIN !== 'false' && (
+          {demoLoginEnabled && import.meta.env.VITE_ENABLE_DEMO_LOGIN !== 'false' && (
             <>
               <div className="relative flex items-center py-1">
                 <div className="flex-1 border-t border-slate-800" />
@@ -276,6 +283,20 @@ export default function AuthModal({ open, initialMode = 'signin', onClose, onSuc
                 Continue as Demo Student (Newbie Coder:))
               </button>
             </>
+          )}
+
+          {onOpenLegal && (
+            <p className="text-[11px] text-slate-400 text-center pt-1">
+              Review how code &amp; data are handled in{' '}
+              <button
+                type="button"
+                onClick={onOpenLegal}
+                className="text-indigo-300 hover:text-indigo-200 underline cursor-pointer"
+              >
+                Privacy &amp; Terms
+              </button>
+              .
+            </p>
           )}
         </div>
       </div>

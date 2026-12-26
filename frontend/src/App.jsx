@@ -20,8 +20,11 @@ import {
   Map,
   Bookmark,
   MessageSquarePlus,
+  Compass,
+  Shield,
 } from 'lucide-react'
 import { api, authStorage } from './api.js'
+import { clearUserDrafts } from './draftStorage.js'
 import {
   isValidDashboardPayload,
   moduleToPath,
@@ -43,6 +46,8 @@ import AuthModal from './components/AuthModal.jsx'
 import ProfileModal from './components/ProfileModal.jsx'
 import ErrorBoundary from './components/ErrorBoundary.jsx'
 import QuickJumpModal from './components/QuickJumpModal.jsx'
+import OnboardingModal from './components/OnboardingModal.jsx'
+import LegalModal from './components/LegalModal.jsx'
 import { ToastProvider, useToast } from './components/ToastContext.jsx'
 
 const NAV_ITEMS = [
@@ -72,6 +77,8 @@ function AppShell() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [quickJumpOpen, setQuickJumpOpen] = useState(false)
   const [feedbackOpen, setFeedbackOpen] = useState(false)
+  const [legalOpen, setLegalOpen] = useState(false)
+  const [onboardingOpen, setOnboardingOpen] = useState(false)
   const [theme, setTheme] = useState(() => {
     try {
       return localStorage.getItem('cm_theme') === 'light' ? 'light' : 'dark'
@@ -316,11 +323,15 @@ function AppShell() {
   }, [refreshDashboard, toast])
 
   const handleAccountDeleted = useCallback(() => {
+    const deletedId = authUser?.id
+    if (deletedId) {
+      clearUserDrafts(deletedId)
+    }
     authStorage.setToken('')
     setAuthUser(null)
-    toast.info('Account deleted.')
+    toast.info('Account and local drafts deleted.')
     refreshDashboard({ silent: true })
-  }, [refreshDashboard, toast])
+  }, [authUser?.id, refreshDashboard, toast])
 
   const openProblemInDsa = useCallback(
     (problemId) => {
@@ -362,6 +373,33 @@ function AppShell() {
     setTheme((t) => (t === 'dark' ? 'light' : 'dark'))
   }, [])
 
+  const handleOnboardingAction = useCallback(
+    (actionKey) => {
+      if (actionKey === 'sample-ai') {
+        setAssistantCode(
+          `def binary_search(nums, target):\n    left, right = 0, len(nums) - 1\n    while left <= right:\n        mid = (left + right) // 2\n        if nums[mid] == target:\n            return mid\n        elif nums[mid] < target:\n            left = mid\n        else:\n            right = mid\n    return -1\n`
+        )
+        setAssistantMode('debug')
+        setAssistantError('')
+        navigate('assistant')
+      } else if (actionKey === 'playground') {
+        navigate('playground')
+      } else if (actionKey === 'sample-dsa') {
+        openProblemInDsa('two-sum')
+      } else {
+        navigate('dashboard')
+      }
+    },
+    [navigate, openProblemInDsa]
+  )
+
+  const aiProviderLabel =
+    healthStatus === 'offline'
+      ? 'AI Unavailable'
+      : health?.ai_status === 'gemini' || health?.ai_provider === 'gemini'
+      ? 'Gemini AI'
+      : 'Demo Mode'
+
   const quickJumpItems = useMemo(
     () => [
       ...NAV_ITEMS.map((n) => ({
@@ -371,6 +409,20 @@ function AppShell() {
         hint: 'View',
         action: () => navigate(n.id),
       })),
+      {
+        id: 'quick-tour',
+        label: 'Quick Onboarding Tour',
+        icon: Compass,
+        hint: 'Guide',
+        action: () => setOnboardingOpen(true),
+      },
+      {
+        id: 'privacy-terms',
+        label: 'Privacy & Terms',
+        icon: Shield,
+        hint: 'Info',
+        action: () => setLegalOpen(true),
+      },
       {
         id: 'feedback',
         label: 'Send Feedback',
@@ -529,21 +581,41 @@ function AppShell() {
             )}
             {!sidebarCollapsed && <span>Collapse</span>}
           </button>
-          {!sidebarCollapsed && (health?.status === 'ok' || health?.status === 'degraded') && (
+          {!sidebarCollapsed && (health?.status === 'ok' || health?.status === 'degraded' || healthStatus === 'offline') && (
             <div className="space-y-1 pt-1 px-1 text-slate-400">
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5" title="AI provider status">
                 <Cpu className="w-3.5 h-3.5 text-indigo-400 shrink-0" aria-hidden="true" />
-                <span className="truncate">{health.ai_provider === 'gemini' ? 'Gemini Live' : 'Smart AIML'}</span>
+                <span className="truncate">{aiProviderLabel}</span>
               </div>
-              <div className="flex items-center gap-1.5">
-                <Database className="w-3.5 h-3.5 text-cyan-400 shrink-0" aria-hidden="true" />
-                <span className="uppercase truncate">{health.db_provider || 'db'}</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
-                <span className="truncate">
-                  {health.rag_documents ?? 0} docs / {health.rag_chunks ?? 0}c
-                </span>
+              {healthStatus !== 'offline' && (
+                <>
+                  <div className="flex items-center gap-1.5">
+                    <Database className="w-3.5 h-3.5 text-cyan-400 shrink-0" aria-hidden="true" />
+                    <span className="uppercase truncate">{health?.db_provider || 'db'}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                    <span className="truncate">
+                      {health?.rag_documents ?? 0} docs / {health?.rag_chunks ?? 0}c
+                    </span>
+                  </div>
+                </>
+              )}
+              <div className="flex items-center gap-3 pt-1.5 text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => setOnboardingOpen(true)}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                >
+                  Tour
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLegalOpen(true)}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                >
+                  Privacy &amp; Terms
+                </button>
               </div>
             </div>
           )}
@@ -643,10 +715,12 @@ function AppShell() {
             )}
             {tab === 'assistant' && (
               <AssistantView
+                userId={authUser?.id || null}
                 initialCode={assistantCode}
                 initialMode={assistantMode}
                 initialError={assistantError}
                 theme={theme}
+                health={health}
                 isAdmin={!!authUser?.is_admin}
                 onOpenInPlayground={openCodeInPlayground}
                 onRefreshDashboard={() => refreshDashboard({ silent: true })}
@@ -662,6 +736,7 @@ function AppShell() {
             )}
             {tab === 'playground' && (
               <PlaygroundView
+                userId={authUser?.id || null}
                 initialCode={playgroundCode}
                 initialProblemId={playgroundProblemId}
                 theme={theme}
@@ -723,6 +798,8 @@ function AppShell() {
       <AuthModal
         open={authModalOpen}
         initialMode={authModalMode}
+        demoLoginEnabled={health?.demo_login_enabled === true}
+        onOpenLegal={() => setLegalOpen(true)}
         onClose={() => setAuthModalOpen(false)}
         onSuccess={handleAuthSuccess}
       />
@@ -735,6 +812,12 @@ function AppShell() {
         onAccountDeleted={handleAccountDeleted}
       />
       <FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
+      <OnboardingModal
+        open={onboardingOpen}
+        onClose={() => setOnboardingOpen(false)}
+        onQuickAction={handleOnboardingAction}
+      />
+      <LegalModal open={legalOpen} onClose={() => setLegalOpen(false)} />
       <QuickJumpModal
         open={quickJumpOpen}
         items={quickJumpItems}

@@ -53,25 +53,150 @@ function createTimeoutController(timeoutMs, externalSignal) {
   }
 }
 
+export function formatHttpErrorMessage(status, detail, retryAfterRaw = '') {
+  if (detail && String(detail).trim()) {
+    if (status === 429 && retryAfterRaw) {
+      const secs = Number(retryAfterRaw)
+      if (Number.isFinite(secs) && secs > 0) {
+        return `${String(detail).trim()} (retry in ${Math.ceil(secs)}s)`
+      }
+    }
+    return String(detail).trim()
+  }
+  if (status === 401) return 'Your session expired or authentication is required. Please sign in.'
+  if (status === 403) return 'You do not have permission to perform this action.'
+  if (status === 404) return 'The requested resource was not found.'
+  if (status === 422) return 'Please check your input values and try again.'
+  if (status === 429) {
+    const secs = Number(retryAfterRaw)
+    if (Number.isFinite(secs) && secs > 0) {
+      return `Too many requests. Please wait ${Math.ceil(secs)}s before retrying.`
+    }
+    return 'Rate limit exceeded. Please wait a moment before retrying.'
+  }
+  if (status >= 500) return `Server error (${status}). Please try again shortly.`
+  return `Request failed (${status}).`
+}
+
 async function parseErrorResponse(res, fallback) {
-  let msg = `${fallback} (${res.status})`
+  let detail = ''
+  const retryAfter = res.headers?.get?.('retry-after') || ''
   try {
     const contentType = res.headers?.get?.('content-type') || ''
     if (contentType.includes('application/json')) {
       const data = await res.json()
-      msg = formatErrorDetail(data, msg)
+      detail = formatErrorDetail(data, '')
     } else {
       const text = await res.text()
       if (text && text.length < 300 && !text.trim().startsWith('<')) {
-        msg = text.trim()
+        detail = text.trim()
       }
     }
   } catch {
-    // keep default status message
+    // keep status fallback message
   }
+  const msg = formatHttpErrorMessage(res.status, detail || '', retryAfter) || `${fallback} (${res.status})`
   const err = new Error(msg)
   err.status = res.status
+  if (retryAfter) {
+    const secs = Number(retryAfter)
+    if (Number.isFinite(secs) && secs > 0) err.retryAfterSeconds = Math.ceil(secs)
+  }
   return err
+}
+
+/**
+ * Parse buffered SSE text per the EventSource framing rules:
+ * - Supports both CRLF (\r\n) and LF (\n) line endings
+ * - Joins multiline `data:` lines with `\n`
+ * - Ignores empty blocks and comment lines starting with `:`
+ * - Safely skips malformed JSON payloads without breaking the stream
+ * - Flushes any trailing complete `data:` event when `flush` is true
+ */
+export function extractSSEEvents(rawBuffer, flush = false) {
+  const normalized = String(rawBuffer || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  const blocks = normalized.split('\n\n')
+  const remainder = flush ? '' : blocks.pop() || ''
+  const events = []
+
+  for (const block of blocks) {
+    if (!block.trim()) continue
+    const dataLines = []
+    for (const line of block.split('\n')) {
+      if (!line || line.startsWith(':')) continue
+      if (line.startsWith('data:')) {
+        const value = line.slice(5)
+        dataLines.push(value.startsWith(' ') ? value.slice(1) : value)
+      }
+    }
+    if (dataLines.length === 0) continue
+    const payload = dataLines.join('\n').trim()
+    if (!payload || payload === '[DONE]') continue
+    try {
+      const parsed = JSON.parse(payload)
+      if (parsed && typeof parsed === 'object') {
+        events.push(parsed)
+      }
+    } catch {
+      // skip malformed JSON event rather than freezing or crashing the stream
+    }
+  }
+
+  return { events, remainder }
+}
+
+export async function consumeSSEStream(reader, onEvent, signal = null) {
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let finalResult = null
+
+  try {
+    while (true) {
+      if (signal?.aborted) {
+        const abortErr = new Error('Request aborted')
+        abortErr.name = 'AbortError'
+        throw abortErr
+      }
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const { events, remainder } = extractSSEEvents(buffer, false)
+      buffer = remainder
+      for (const evt of events) {
+        if (evt.type === 'error') {
+          throw new Error(evt.detail || 'AI stream error.')
+        }
+        if (evt.type === 'done') finalResult = evt.result
+        onEvent?.(evt)
+      }
+    }
+
+    buffer += decoder.decode()
+    if (buffer.trim()) {
+      const { events } = extractSSEEvents(buffer, true)
+      for (const evt of events) {
+        if (evt.type === 'error') {
+          throw new Error(evt.detail || 'AI stream error.')
+        }
+        if (evt.type === 'done') finalResult = evt.result
+        onEvent?.(evt)
+      }
+    }
+    return finalResult
+  } finally {
+    try {
+      if (signal?.aborted && typeof reader.cancel === 'function') {
+        await reader.cancel()
+      }
+    } catch {
+      // ignore cancel errors
+    }
+    try {
+      if (typeof reader.releaseLock === 'function') reader.releaseLock()
+    } catch {
+      // ignore release errors
+    }
+  }
 }
 
 async function request(path, options = {}) {
@@ -92,18 +217,27 @@ async function request(path, options = {}) {
     if (!res.ok) {
       throw await parseErrorResponse(res, 'Request failed')
     }
-    return await res.json()
+    if (res.status === 204 || res.headers?.get?.('content-length') === '0') {
+      return null
+    }
+    const text = await res.text()
+    if (!text.trim()) return null
+    try {
+      return JSON.parse(text)
+    } catch (parseErr) {
+      throw new Error('Server returned an unexpected non-JSON response.', { cause: parseErr })
+    }
   } catch (err) {
     if (err?.name === 'AbortError') {
       if (didTimeout()) {
-        const timeoutErr = new Error('Request timed out. Please check your connection and retry.')
+        const timeoutErr = new Error('Request timed out. Please check your connection and retry.', { cause: err })
         timeoutErr.isTimeout = true
         throw timeoutErr
       }
       throw err
     }
     if (err instanceof TypeError) {
-      const netErr = new Error('Unable to reach the server. Please verify the backend is online.')
+      const netErr = new Error('Unable to reach the server. Please verify the backend is online.', { cause: err })
       netErr.isNetworkError = true
       throw netErr
     }
@@ -135,7 +269,7 @@ export const api = {
       if (!res.ok) {
         throw await parseErrorResponse(res, 'Stream request failed')
       }
-      if (!res.body) {
+      if (!res.body || typeof res.body.getReader !== 'function') {
         const data = await request('/assistant', {
           method: 'POST',
           body: JSON.stringify(payload),
@@ -145,33 +279,7 @@ export const api = {
         onEvent?.({ type: 'done', result: data })
         return data
       }
-      const reader = res.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ''
-      let finalResult = null
-      while (true) {
-        const { value, done } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-        const parts = buffer.split('\n\n')
-        buffer = parts.pop() || ''
-        for (const block of parts) {
-          const line = block.trim()
-          if (!line.startsWith('data: ')) continue
-          let evt
-          try {
-            evt = JSON.parse(line.slice(6))
-          } catch {
-            continue
-          }
-          if (evt.type === 'error') {
-            throw new Error(evt.detail || 'AI stream error.')
-          }
-          if (evt.type === 'done') finalResult = evt.result
-          onEvent?.(evt)
-        }
-      }
-      return finalResult
+      return await consumeSSEStream(res.body.getReader(), onEvent, signal)
     } catch (err) {
       if (err?.name === 'AbortError' && didTimeout()) {
         throw new Error('AI response timed out. Please try again.', { cause: err })

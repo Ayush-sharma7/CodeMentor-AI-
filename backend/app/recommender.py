@@ -10,7 +10,10 @@ from .dsa_data import DSA_PROBLEMS, DSA_TOPICS
 
 
 class ProblemRecommender:
-    """Real ML Semantic Search (TF-IDF + Cosine) + Adaptive Topic Recommendation Engine."""
+    """Lexical TF-IDF + cosine similarity problem matcher & adaptive topic recommendation engine.
+
+    Note: Uses scikit-learn TF-IDF lexical matching (not embedding-based semantic search).
+    """
 
     def __init__(self, problems: List[Dict[str, Any]] | None = None) -> None:
         self.problems = problems or DSA_PROBLEMS

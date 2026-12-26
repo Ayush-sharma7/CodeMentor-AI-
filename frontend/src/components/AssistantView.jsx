@@ -30,6 +30,7 @@ import {
   Info,
 } from 'lucide-react'
 import { api } from '../api.js'
+import { loadDraft, saveDraft } from '../draftStorage.js'
 import { downloadTextFile } from '../utils.js'
 import { useToast } from './ToastContext.jsx'
 
@@ -69,11 +70,24 @@ function getModeLabel(modeId) {
   return MODES.find((m) => m.id === modeId)?.label || modeId
 }
 
+function getCodePreviewLabel(mode, code, prompt) {
+  if (mode === 'generate') {
+    const clean = String(prompt || '').trim()
+    return clean ? `Prompt: ${clean.slice(0, 48)}${clean.length > 48 ? '…' : ''}` : 'Prompt'
+  }
+  const lines = String(code || '').split('\n')
+  const firstNonEmpty = lines.find((l) => l.trim()) || ''
+  const preview = firstNonEmpty.trim().slice(0, 42)
+  return `${preview || 'Code'}${firstNonEmpty.trim().length > 42 ? '…' : ''} (${lines.length} line${lines.length === 1 ? '' : 's'})`
+}
+
 export default function AssistantView({
+  userId = null,
   initialCode,
   initialMode,
   initialError,
   theme = 'dark',
+  health,
   isAdmin = false,
   onOpenInPlayground,
   onRefreshDashboard,
@@ -85,19 +99,18 @@ export default function AssistantView({
   const [errorContext, setErrorContext] = useState(initialError || '')
   const [code, setCode] = useState(() => {
     if (initialCode) return initialCode
-    try {
-      return localStorage.getItem('cm_assistant_draft') || DEFAULT_PYTHON_SNIPPET
-    } catch {
-      return DEFAULT_PYTHON_SNIPPET
-    }
+    return loadDraft(userId, 'assistant') ?? DEFAULT_PYTHON_SNIPPET
   })
   const [prompt, setPrompt] = useState(
     'Write a Python function to check if a string is a palindrome using two pointers'
   )
   const [loading, setLoading] = useState(false)
+  const [cancelled, setCancelled] = useState(false)
   const [streamText, setStreamText] = useState('')
   const [streamStep, setStreamStep] = useState('')
   const [result, setResult] = useState(null)
+  const [analyzedContext, setAnalyzedContext] = useState(null)
+  const [suggestionDismissed, setSuggestionDismissed] = useState(false)
   const [validationError, setValidationError] = useState('')
   const [requestError, setRequestError] = useState('')
   const [revealedHints, setRevealedHints] = useState(1)
@@ -128,10 +141,34 @@ export default function AssistantView({
   const [historyError, setHistoryError] = useState('')
 
   const inFlightRef = useRef(false)
+  const runReqRef = useRef(0)
   const analyzeAbortRef = useRef(null)
   const chatAbortRef = useRef(null)
   const kbUploadRef = useRef(false)
   const mountedRef = useRef(true)
+  const prevUserIdRef = useRef(userId)
+  const lastInitialCodeRef = useRef(initialCode || '')
+
+  const resetAnalysisSession = useCallback((announce = false) => {
+    runReqRef.current += 1
+    analyzeAbortRef.current?.abort()
+    chatAbortRef.current?.abort()
+    inFlightRef.current = false
+    setLoading(false)
+    setCancelled(false)
+    setStreamText('')
+    setStreamStep('')
+    setResult(null)
+    setAnalyzedContext(null)
+    setSuggestionDismissed(false)
+    setChatMessages([])
+    setChatInput('')
+    setChatLoading(false)
+    setValidationError('')
+    setRequestError('')
+    setRevealedHints(1)
+    if (announce) toast.info('Started a new AI analysis session.')
+  }, [toast])
 
   useEffect(() => {
     mountedRef.current = true
@@ -173,17 +210,28 @@ export default function AssistantView({
     }
   }, [])
 
+  // Isolate drafts & clear session state when switching authenticated/anonymous accounts
   useEffect(() => {
-    if (initialCode) setCode(initialCode)
-  }, [initialCode])
+    if (prevUserIdRef.current !== userId) {
+      prevUserIdRef.current = userId
+      resetAnalysisSession(false)
+      setHistoryItems([])
+      setHistoryError('')
+      setCode(loadDraft(userId, 'assistant') ?? DEFAULT_PYTHON_SNIPPET)
+    }
+  }, [userId, resetAnalysisSession])
 
   useEffect(() => {
-    try {
-      localStorage.setItem('cm_assistant_draft', code)
-    } catch {
-      // ignore storage errors
+    if (initialCode && initialCode !== lastInitialCodeRef.current) {
+      lastInitialCodeRef.current = initialCode
+      resetAnalysisSession(false)
+      setCode(initialCode)
     }
-  }, [code])
+  }, [initialCode, resetAnalysisSession])
+
+  useEffect(() => {
+    saveDraft(userId, 'assistant', code)
+  }, [code, userId])
 
   useEffect(() => {
     if (initialMode && MODES.some((m) => m.id === initialMode)) {
@@ -224,11 +272,24 @@ export default function AssistantView({
     setValidationError('')
   }
 
+  const handleCancelAnalyze = () => {
+    if (!loading) return
+    runReqRef.current += 1
+    analyzeAbortRef.current?.abort()
+    inFlightRef.current = false
+    setLoading(false)
+    setStreamStep('')
+    setStreamText('')
+    setCancelled(true)
+    toast.info('Analysis cancelled.')
+  }
+
   const handleAnalyze = async () => {
     if (loading || inFlightRef.current) return
 
     setValidationError('')
     setRequestError('')
+    setCancelled(false)
 
     if (mode === 'generate') {
       if (!prompt.trim()) {
@@ -240,10 +301,37 @@ export default function AssistantView({
       return
     }
 
+    const reqId = ++runReqRef.current
+    const ctxCode = mode === 'generate' ? '' : code
+    const ctxPrompt = mode === 'generate' ? prompt.trim() : ''
+    const isDifferentContext =
+      !analyzedContext ||
+      analyzedContext.mode !== mode ||
+      analyzedContext.code !== ctxCode ||
+      analyzedContext.prompt !== ctxPrompt
+
+    // Clear stale results and follow-up chat when starting analysis for a genuinely new context
+    if (isDifferentContext) {
+      chatAbortRef.current?.abort()
+      setResult(null)
+      setAnalyzedContext(null)
+      setChatMessages([])
+      setChatLoading(false)
+      setSuggestionDismissed(false)
+    }
+
     inFlightRef.current = true
     analyzeAbortRef.current?.abort()
     const ac = new AbortController()
     analyzeAbortRef.current = ac
+
+    const pendingContext = {
+      mode,
+      level,
+      code: ctxCode,
+      prompt: ctxPrompt,
+      label: getCodePreviewLabel(mode, ctxCode, ctxPrompt),
+    }
 
     setLoading(true)
     setStreamText('')
@@ -252,8 +340,8 @@ export default function AssistantView({
     try {
       const payload = {
         mode,
-        code: mode === 'generate' ? '' : code,
-        prompt: mode === 'generate' ? prompt.trim() : '',
+        code: ctxCode,
+        prompt: ctxPrompt,
         language: 'python',
         error_output: mode === 'debug' ? errorContext : '',
         level,
@@ -261,40 +349,45 @@ export default function AssistantView({
       const finalRes = await api.assistantStream(
         payload,
         (evt) => {
-          if (!mountedRef.current || ac.signal.aborted) return
+          if (!mountedRef.current || ac.signal.aborted || reqId !== runReqRef.current) return
           if (evt.type === 'status') setStreamStep(evt.step || 'Processing...')
           else if (evt.type === 'trace') setStreamStep(`Running: ${evt.trace?.step || 'analysis step'}`)
           else if (evt.type === 'delta') setStreamText((prev) => prev + (evt.text || ''))
           else if (evt.type === 'reset') setStreamText('')
           else if (evt.type === 'done' && evt.result) {
             setResult(evt.result)
+            setAnalyzedContext(pendingContext)
+            setSuggestionDismissed(false)
             setRevealedHints(1)
           }
         },
         { signal: ac.signal }
       )
-      if (!mountedRef.current || ac.signal.aborted) return
+      if (!mountedRef.current || ac.signal.aborted || reqId !== runReqRef.current) return
       if (finalRes) {
         setResult(finalRes)
+        setAnalyzedContext(pendingContext)
+        setSuggestionDismissed(false)
         setRevealedHints(1)
         if (finalRes.history_warning) {
           toast.warning(finalRes.history_warning)
         } else if (finalRes.ai_unavailable) {
-          toast.warning('Live AI was unavailable. Showing offline fallback analysis.')
+          toast.warning('Live AI was unavailable. Showing rule-based demo fallback.')
         }
       }
       onRefreshDashboard?.()
     } catch (e) {
-      if (e?.name === 'AbortError' || !mountedRef.current) return
+      if (e?.name === 'AbortError' || !mountedRef.current || reqId !== runReqRef.current) return
       const msg = e?.message || 'Failed to reach AI backend.'
-      // Preserve any previously generated result when a new request fails
       setRequestError(msg)
       toast.error(msg)
     } finally {
-      inFlightRef.current = false
-      if (mountedRef.current) {
-        setLoading(false)
-        setStreamStep('')
+      if (reqId === runReqRef.current) {
+        inFlightRef.current = false
+        if (mountedRef.current) {
+          setLoading(false)
+          setStreamStep('')
+        }
       }
     }
   }
@@ -926,25 +1019,61 @@ export default function AssistantView({
               <Play className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
               Test in Playground
             </button>
-            <button
-              type="button"
-              onClick={handleAnalyze}
-              disabled={loading}
-              aria-busy={loading}
-              className="inline-flex items-center gap-2 px-5 py-2 rounded-xl text-xs font-semibold bg-indigo-500 hover:bg-indigo-400 disabled:opacity-60 text-white cursor-pointer"
-            >
-              {loading ? (
-                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <Sparkles className="w-4 h-4" aria-hidden="true" />
+            <div className="flex flex-wrap items-center gap-2">
+              {loading && (
+                <button
+                  type="button"
+                  onClick={handleCancelAnalyze}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/35 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  Cancel
+                </button>
               )}
-              {loading ? `Analyzing (${activeModeObj.label})...` : `Run Mentor (${activeModeObj.label})`}
-            </button>
+              {(result || chatMessages.length > 0) && !loading && (
+                <button
+                  type="button"
+                  onClick={() => resetAnalysisSession(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+                  title="Clear current analysis and follow-up chat"
+                >
+                  New Session
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleAnalyze}
+                disabled={loading}
+                aria-busy={loading}
+                className="inline-flex items-center gap-2 px-5 py-2 rounded-xl text-xs font-semibold bg-indigo-500 hover:bg-indigo-400 disabled:opacity-60 text-white cursor-pointer"
+              >
+                {loading ? (
+                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Sparkles className="w-4 h-4" aria-hidden="true" />
+                )}
+                {loading ? `Analyzing (${activeModeObj.label})...` : `Run Mentor (${activeModeObj.label})`}
+              </button>
+            </div>
           </div>
         </div>
 
         {/* Right Pane: Structured 7-Step AI Mentor */}
         <div className="glass-card rounded-2xl p-4 sm:p-5 overflow-y-auto max-h-[620px] space-y-4 min-w-0">
+          {cancelled && !loading && (
+            <div role="status" className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-center justify-between gap-2">
+              <span>Analysis was cancelled before completion.</span>
+              <button
+                type="button"
+                onClick={() => setCancelled(false)}
+                aria-label="Dismiss cancelled message"
+                className="p-0.5 rounded hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
           {requestError && (
             <div
               role="alert"
@@ -1001,6 +1130,15 @@ export default function AssistantView({
                 Select a mode and difficulty level above, edit your {mode === 'generate' ? 'prompt' : 'Python code'}, then click{' '}
                 <strong className="text-indigo-300">Run Mentor ({activeModeObj.label})</strong>. Switching modes will not run an analysis automatically.
               </p>
+              {health && (
+                <p className="mt-3 text-[11px] px-2.5 py-1 rounded-full bg-slate-900 border border-slate-800 text-slate-400">
+                  {health.status === 'offline'
+                    ? 'Provider status: AI Unavailable (backend offline)'
+                    : health.ai_status === 'gemini' || health.ai_provider === 'gemini'
+                    ? 'Provider status: Gemini AI configured'
+                    : 'Provider status: Demo Mode (deterministic rule-based fallback)'}
+                </p>
+              )}
             </div>
           )}
 
@@ -1026,20 +1164,58 @@ export default function AssistantView({
                   )}
                   {result.ai_unavailable ? (
                     <span
-                      title={result.ai_error || 'Live AI model was unavailable; showing offline fallback analysis.'}
+                      title={result.ai_error || 'Live AI model was unavailable; showing rule-based demo fallback.'}
                       className="inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full bg-rose-500/15 border border-rose-500/35 text-rose-200 font-medium"
                     >
                       <AlertTriangle className="w-3 h-3" aria-hidden="true" />
-                      AI unavailable
+                      AI Unavailable (Demo Fallback)
+                    </span>
+                  ) : result.provider === 'gemini' ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 font-medium">
+                      <Cpu className="w-3 h-3" aria-hidden="true" />
+                      Gemini AI
                     </span>
                   ) : (
-                    <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300">
-                      <Cpu className="w-3 h-3 text-cyan-300" aria-hidden="true" />
-                      {result.provider === 'gemini' ? 'Gemini Live' : 'Smart AIML'}
+                    <span
+                      title="No live AI provider configured — response came from deterministic rule-based demo logic."
+                      className="inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-300 font-medium"
+                    >
+                      <Cpu className="w-3 h-3" aria-hidden="true" />
+                      Demo Mode (Rule-Based)
                     </span>
                   )}
                 </div>
               </div>
+
+              {analyzedContext && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-slate-900/70 border border-slate-800 text-[11px] text-slate-400">
+                  <span className="font-mono truncate">
+                    Analysis for: <strong className="text-slate-200">{analyzedContext.label}</strong>
+                  </span>
+                  {(mode !== 'generate' ? code !== analyzedContext.code : prompt.trim() !== analyzedContext.prompt) && (
+                    <span className="text-amber-300 font-medium shrink-0">
+                      Code changed since this analysis
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {result.syntax_check?.checked && (
+                <div className="text-[11px] flex flex-wrap items-center gap-2 text-slate-400">
+                  <span
+                    className={`px-2 py-0.5 rounded-full border ${
+                      result.syntax_check.valid
+                        ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                        : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                    }`}
+                  >
+                    {result.syntax_check.valid
+                      ? 'Syntax valid (not functionally tested)'
+                      : `SyntaxError: ${result.syntax_check.error || 'Invalid syntax'}`}
+                  </span>
+                  {result.verification_note && <span>{result.verification_note}</span>}
+                </div>
+              )}
 
               {result.history_warning && (
                 <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-center gap-2">
@@ -1060,7 +1236,14 @@ export default function AssistantView({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                     {result.current_complexity && (
                       <div className="px-3 py-2 rounded-lg bg-slate-800/80 border border-slate-700 text-xs">
-                        <span className="text-[10px] uppercase tracking-wider text-slate-400 block">Current Complexity</span>
+                        <span className="text-[10px] uppercase tracking-wider text-slate-400 block">
+                          Estimated Current Complexity
+                          {result.analysis?.complexity_confidence && (
+                            <span className="ml-1.5 text-indigo-300">
+                              ({result.analysis.complexity_confidence} confidence)
+                            </span>
+                          )}
+                        </span>
                         <span className="font-mono font-semibold text-slate-100">
                           {result.current_complexity.time || 'N/A'} time • {result.current_complexity.space || 'N/A'} space
                         </span>
@@ -1074,6 +1257,27 @@ export default function AssistantView({
                         </span>
                       </div>
                     )}
+                  </div>
+                )}
+                {result.analysis?.complexity_explanation && (
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    <strong className="text-slate-300">Complexity basis:</strong> {result.analysis.complexity_explanation}
+                    {result.analysis.complexity_uncertain && (
+                      <span className="ml-1 text-amber-300 font-medium">(Estimate uncertain — depends on runtime inputs.)</span>
+                    )}
+                  </p>
+                )}
+                {Array.isArray(result.analysis?.complexity_assumptions) && result.analysis.complexity_assumptions.length > 0 && (
+                  <ul className="text-[11px] text-slate-400 list-disc pl-4 space-y-0.5">
+                    {result.analysis.complexity_assumptions.slice(0, 3).map((a, idx) => (
+                      <li key={idx}>{a}</li>
+                    ))}
+                  </ul>
+                )}
+                {result.root_cause && (
+                  <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-xs text-amber-100">
+                    <strong className="text-amber-300">Root Cause: </strong>
+                    {cleanDisplayText(result.root_cause)}
                   </div>
                 )}
               </section>
@@ -1221,13 +1425,20 @@ export default function AssistantView({
                 </section>
               )}
 
-              {/* Suggested Code */}
-              {result.improved_code && (
+              {/* Suggested Code + Diff Accept/Reject */}
+              {result.improved_code && !suggestionDismissed && (
                 <section aria-label="Suggested Python code" className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h4 className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
-                      {result.mode === 'generate' ? 'Generated Python Code' : 'Suggested Improved Code'}
-                    </h4>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
+                        {result.mode === 'generate' ? 'Generated Python Code' : 'Suggested Correction'}
+                      </h4>
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-300">
+                        {result.fix_source === 'gemini'
+                          ? 'Gemini AI suggestion (unverified)'
+                          : 'Heuristic suggestion (unverified)'}
+                      </span>
+                    </div>
                     <div className="flex flex-wrap gap-1.5">
                       <button
                         type="button"
@@ -1262,16 +1473,25 @@ export default function AssistantView({
                         <Download className="w-3 h-3" aria-hidden="true" /> .py
                       </button>
                       {result.mode !== 'generate' && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCode(result.improved_code)
-                            toast.success('Applied suggested code to editor.')
-                          }}
-                          className="text-xs px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 cursor-pointer"
-                        >
-                          Apply
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCode(result.improved_code)
+                              toast.success('Applied suggested fix to editor (unverified — test in Playground).')
+                            }}
+                            className="text-xs px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 cursor-pointer"
+                          >
+                            Apply Fix
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSuggestionDismissed(true)}
+                            className="text-xs px-2 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 cursor-pointer"
+                          >
+                            Dismiss
+                          </button>
+                        </>
                       )}
                       <button
                         type="button"
@@ -1282,9 +1502,43 @@ export default function AssistantView({
                       </button>
                     </div>
                   </div>
+                  {result.code_diff && (
+                    <pre
+                      aria-label="Unified diff comparing original and suggested code"
+                      className="p-3 rounded-xl cm-code-block border text-[11px] font-mono leading-relaxed overflow-x-auto"
+                    >
+                      {result.code_diff.split('\n').map((line, i) => {
+                        const cls = line.startsWith('+') && !line.startsWith('+++')
+                          ? 'text-emerald-300'
+                          : line.startsWith('-') && !line.startsWith('---')
+                          ? 'text-rose-300'
+                          : line.startsWith('@@')
+                          ? 'text-cyan-300'
+                          : 'text-slate-300'
+                        return (
+                          <div key={i} className={cls}>
+                            {line}
+                          </div>
+                        )
+                      })}
+                    </pre>
+                  )}
                   <pre className="p-3.5 rounded-xl cm-code-block border text-xs font-mono leading-relaxed overflow-x-auto">
                     <code>{result.improved_code}</code>
                   </pre>
+                </section>
+              )}
+
+              {Array.isArray(result.learning_suggestions) && result.learning_suggestions.length > 0 && (
+                <section aria-label="Learning suggestions" className="rounded-xl bg-slate-900/70 border border-slate-800 p-3 space-y-1.5">
+                  <h4 className="text-[11px] font-semibold uppercase tracking-wider text-indigo-300">
+                    Next Learning Steps
+                  </h4>
+                  <ul className="text-xs text-slate-300 list-disc pl-4 space-y-1">
+                    {result.learning_suggestions.map((tip, i) => (
+                      <li key={i}>{tip}</li>
+                    ))}
+                  </ul>
                 </section>
               )}
 
@@ -1355,7 +1609,7 @@ export default function AssistantView({
                               className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-rose-500/15 border border-rose-500/35 text-rose-200 font-medium"
                             >
                               <AlertTriangle className="w-3 h-3" aria-hidden="true" />
-                              AI unavailable
+                              AI Unavailable (Demo Fallback)
                             </span>
                           </div>
                         )}
