@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { X, Save, LogOut, Flame, Award, Loader2, CheckCircle2, KeyRound, Trash2 } from 'lucide-react'
+import { X, Save, LogOut, Flame, Award, Loader2, CheckCircle2, KeyRound, Trash2, Download, ShieldOff } from 'lucide-react'
 import { api } from '../api.js'
 import { getInitials, validatePasswordClient } from '../utils.js'
 import { useModalAccessibility } from '../hooks/useModalAccessibility.js'
@@ -21,6 +21,8 @@ export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut
   const [pwdMsg, setPwdMsg] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const [revokingAll, setRevokingAll] = useState(false)
 
   const dialogRef = useModalAccessibility(open && !!user, onClose)
 
@@ -260,6 +262,46 @@ export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut
               >
                 <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
                 {showPwdForm ? 'Cancel Password Change' : 'Change Password'}
+              </button>
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={async () => {
+                  setExporting(true)
+                  try {
+                    await api.auth.exportData()
+                    toast.success('Exported your account data JSON.')
+                  } catch (err) {
+                    toast.error(err?.message || 'Could not export account data.')
+                  } finally {
+                    setExporting(false)
+                  }
+                }}
+                className="inline-flex items-center gap-1 text-xs text-cyan-300 hover:text-cyan-200 disabled:opacity-50 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                {exporting ? 'Exporting...' : 'Export My Data'}
+              </button>
+              <button
+                type="button"
+                disabled={revokingAll}
+                onClick={async () => {
+                  setRevokingAll(true)
+                  try {
+                    await api.auth.signoutAll()
+                    toast.success('All active sessions revoked. Please sign in again.')
+                    onClose()
+                    onSignOut?.()
+                  } catch (err) {
+                    toast.error(err?.message || 'Could not revoke sessions.')
+                  } finally {
+                    setRevokingAll(false)
+                  }
+                }}
+                className="inline-flex items-center gap-1 text-xs text-amber-300 hover:text-amber-200 disabled:opacity-50 cursor-pointer"
+              >
+                <ShieldOff className="w-3.5 h-3.5" aria-hidden="true" />
+                {revokingAll ? 'Revoking...' : 'Log Out All Devices'}
               </button>
               {user.id !== 'demo-student' &&
                 (confirmDelete ? (

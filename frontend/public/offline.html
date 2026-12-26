@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Offline — CodeMentor AI</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: Inter, system-ui, -apple-system, sans-serif;
+        background: #09090b;
+        color: #f4f4f5;
+        padding: 1.5rem;
+      }
+      .card {
+        max-width: 26rem;
+        background: #111116;
+        border: 1px solid #27272a;
+        border-radius: 1rem;
+        padding: 2rem;
+        text-align: center;
+      }
+      h1 { font-size: 1.25rem; margin: 0 0 0.75rem; }
+      p { font-size: 0.875rem; color: #a1a1aa; line-height: 1.5; margin: 0 0 1.25rem; }
+      button {
+        background: #6366f1;
+        color: #fff;
+        border: 0;
+        border-radius: 0.75rem;
+        padding: 0.65rem 1.25rem;
+        font-weight: 600;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <h1>You are currently offline</h1>
+      <p>
+        CodeMentor AI requires an internet connection for AI tutoring, live Python execution,
+        quizzes, and syncing your learning progress. Reconnect and try again.
+      </p>
+      <button type="button" onclick="window.location.reload()">Retry Connection</button>
+    </main>
+  </body>
+</html>

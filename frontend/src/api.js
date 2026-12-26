@@ -353,6 +353,17 @@ export const api = {
   },
   problem: (id, options = {}) => request(`/dsa/problems/${encodeURIComponent(id)}`, options),
   searchProblems: (q, options = {}) => request(`/dsa/search?q=${encodeURIComponent(q)}`, options),
+  toggleBookmark: (problemId) =>
+    request(`/dsa/problems/${encodeURIComponent(problemId)}/bookmark`, { method: 'POST' }),
+  bookmarks: (options = {}) => request('/dsa/bookmarks', options),
+  languages: (options = {}) => request('/languages', options),
+  traceCode: (code, language = 'python', options = {}) =>
+    request('/playground/trace', { method: 'POST', body: JSON.stringify({ code, language }), timeoutMs: 15000, ...options }),
+  aiFeedback: (payload) =>
+    request('/assistant/feedback', { method: 'POST', body: JSON.stringify(payload) }),
+  revisions: (options = {}) => request('/revision', options),
+  reviewRevision: (payload) =>
+    request('/revision/review', { method: 'POST', body: JSON.stringify(payload) }),
   runCode: (payload, options = {}) =>
     request('/playground/run', { method: 'POST', body: JSON.stringify(payload), timeoutMs: 25000, ...options }),
   quiz: (difficulty, options = {}) => request(`/quiz?difficulty=${encodeURIComponent(difficulty)}`, options),
@@ -389,5 +400,13 @@ export const api = {
     deleteAccount: () =>
       request('/auth/account', { method: 'DELETE' }),
     signout: () => request('/auth/signout', { method: 'POST' }),
+    signoutAll: () => request('/auth/signout-all', { method: 'POST' }),
+    forgotPassword: (email) =>
+      request('/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) }),
+    exportData: async () => {
+      const data = await request('/auth/export', { timeoutMs: 20000 })
+      downloadTextFile(JSON.stringify(data, null, 2), 'codementor_account_data.json', 'application/json;charset=utf-8')
+      return data
+    },
   },
 }

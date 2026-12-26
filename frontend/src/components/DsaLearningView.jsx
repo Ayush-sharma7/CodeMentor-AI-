@@ -15,6 +15,7 @@ import {
   Copy,
   Check,
   X,
+  Bookmark,
 } from 'lucide-react'
 import { api } from '../api.js'
 import { useToast } from './ToastContext.jsx'
@@ -30,6 +31,8 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
   const [topics, setTopics] = useState([])
   const [selectedTopic, setSelectedTopic] = useState(initialTopic || 'All')
   const [selectedDifficulty, setSelectedDifficulty] = useState('All')
+  const [statusFilter, setStatusFilter] = useState('All') // All | Solved | Unsolved | Attempted | Bookmarked | Weak
+  const [relevanceFilter, setRelevanceFilter] = useState('All') // All | High | Medium
   const [problems, setProblems] = useState([])
   const [detail, setDetail] = useState(null)
   const [loadingDetail, setLoadingDetail] = useState(false)
@@ -38,6 +41,8 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
   const [searching, setSearching] = useState(false)
   const [searchResults, setSearchResults] = useState(null)
   const [showSolution, setShowSolution] = useState(false)
+  const [revealedHints, setRevealedHints] = useState(1)
+  const [bookmarkBusyId, setBookmarkBusyId] = useState('')
   const [loadingList, setLoadingList] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [copiedSol, setCopiedSol] = useState(false)
@@ -84,6 +89,7 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
   const openProblem = useCallback(async (id) => {
     const reqId = ++detailReqRef.current
     setShowSolution(false)
+    setRevealedHints(1)
     setDetailError('')
     setLoadingDetail(true)
     try {
@@ -165,6 +171,31 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
     openProblem(chosen.id)
     toast.info(`Picked "${chosen.title}" (${chosen.difficulty}).`)
   }
+
+  const toggleBookmark = async (pid) => {
+    if (!pid || bookmarkBusyId) return
+    setBookmarkBusyId(pid)
+    try {
+      const res = await api.toggleBookmark(pid)
+      setProblems((prev) => prev.map((p) => (p.id === pid ? { ...p, is_bookmarked: !!res.bookmarked } : p)))
+      toast.success(res.bookmarked ? 'Problem bookmarked.' : 'Bookmark removed.')
+    } catch (err) {
+      toast.error(err?.message || 'Sign in to bookmark problems.')
+    } finally {
+      if (mountedRef.current) setBookmarkBusyId('')
+    }
+  }
+
+  const weakTopicSet = new Set(topics.filter((t) => (t.mastery_score || 0) < 50).map((t) => t.name))
+  const filteredProblems = problems.filter((p) => {
+    if (statusFilter === 'Solved' && p.user_status !== 'Passed') return false
+    if (statusFilter === 'Unsolved' && p.user_status === 'Passed') return false
+    if (statusFilter === 'Attempted' && p.user_status !== 'Attempted') return false
+    if (statusFilter === 'Bookmarked' && !p.is_bookmarked) return false
+    if (statusFilter === 'Weak' && !weakTopicSet.has(p.topic)) return false
+    if (relevanceFilter !== 'All' && (p.interview_relevance || 'Medium') !== relevanceFilter) return false
+    return true
+  })
 
   const copySolution = async () => {
     const sol = detail?.problem?.solution_code
@@ -316,26 +347,55 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
       {/* Problem Bank & Step-by-Step Mentor Detail */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
         <div className="glass-card rounded-2xl p-4 space-y-2 max-h-[560px] overflow-y-auto min-w-0">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              Problems ({problems.length})
-            </p>
-            <div role="group" aria-label="Filter by difficulty" className="flex flex-wrap gap-1">
-              {['All', 'Easy', 'Medium', 'Hard'].map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  aria-pressed={selectedDifficulty === d}
-                  onClick={() => filterTopic(selectedTopic, d)}
-                  className={`text-[10px] px-2 py-0.5 rounded-full border cursor-pointer ${
-                    selectedDifficulty === d
-                      ? 'bg-indigo-500/25 text-indigo-200 border-indigo-400/50'
-                      : 'bg-slate-900 text-slate-400 border-slate-800 hover:bg-slate-800'
-                  }`}
-                >
-                  {d}
-                </button>
-              ))}
+          <div className="space-y-2 mb-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Problems ({filteredProblems.length})
+              </p>
+              <div role="group" aria-label="Filter by difficulty" className="flex flex-wrap gap-1">
+                {['All', 'Easy', 'Medium', 'Hard'].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    aria-pressed={selectedDifficulty === d}
+                    onClick={() => filterTopic(selectedTopic, d)}
+                    className={`text-[10px] px-2 py-0.5 rounded-full border cursor-pointer ${
+                      selectedDifficulty === d
+                        ? 'bg-indigo-500/25 text-indigo-200 border-indigo-400/50'
+                        : 'bg-slate-900 text-slate-400 border-slate-800 hover:bg-slate-800'
+                    }`}
+                  >
+                    {d}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <label htmlFor="dsa-status-filter" className="sr-only">Filter by status</label>
+              <select
+                id="dsa-status-filter"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="flex-1 min-w-[110px] bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-slate-200 outline-none focus:border-indigo-400"
+              >
+                <option value="All">Status: All</option>
+                <option value="Solved">Solved</option>
+                <option value="Unsolved">Unsolved</option>
+                <option value="Attempted">Attempted</option>
+                <option value="Bookmarked">Bookmarked</option>
+                <option value="Weak">Weak Topics</option>
+              </select>
+              <label htmlFor="dsa-relevance-filter" className="sr-only">Filter by interview relevance</label>
+              <select
+                id="dsa-relevance-filter"
+                value={relevanceFilter}
+                onChange={(e) => setRelevanceFilter(e.target.value)}
+                className="flex-1 min-w-[110px] bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-slate-200 outline-none focus:border-indigo-400"
+              >
+                <option value="All">Interview: All</option>
+                <option value="High">High Relevance</option>
+                <option value="Medium">Medium Relevance</option>
+              </select>
             </div>
           </div>
           {loadingList && (
@@ -355,10 +415,10 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
               </button>
             </div>
           )}
-          {!loadingList && !loadError && problems.length === 0 && (
+          {!loadingList && !loadError && filteredProblems.length === 0 && (
             <p className="text-xs text-slate-400 py-8 text-center">No problems match these filters.</p>
           )}
-          {problems.map((p) => {
+          {filteredProblems.map((p) => {
             const active = detail?.problem?.id === p.id
             return (
               <button
@@ -428,10 +488,29 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
                     <span className={`text-xs px-2.5 py-0.5 rounded-full border ${diffColors[detail.problem.difficulty] || diffColors.Easy}`}>
                       {detail.problem.difficulty}
                     </span>
+                    {detail.problem.interview_relevance === 'High' && (
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                        Interview Focus
+                      </span>
+                    )}
                   </div>
                   <h2 className="text-xl font-bold text-white break-words">{detail.problem.title}</h2>
                 </div>
                 <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={bookmarkBusyId === detail.problem.id}
+                    onClick={() => toggleBookmark(detail.problem.id)}
+                    aria-label="Toggle bookmark"
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-medium cursor-pointer disabled:opacity-50 ${
+                      problems.find((p) => p.id === detail.problem.id)?.is_bookmarked
+                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                        : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                    }`}
+                  >
+                    <Bookmark className="w-3.5 h-3.5" aria-hidden="true" />
+                    {problems.find((p) => p.id === detail.problem.id)?.is_bookmarked ? 'Bookmarked' : 'Bookmark'}
+                  </button>
                   <button
                     type="button"
                     onClick={() => onAskAI?.(detail.problem.solution_code, 'explain')}
@@ -458,6 +537,22 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
                   <strong>Constraints:</strong> {detail.problem.constraints}
                 </p>
               )}
+              {(detail.problem.input_format || detail.problem.output_format) && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  {detail.problem.input_format && (
+                    <div className="p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 text-slate-300">
+                      <strong className="text-slate-200 block mb-0.5">Input Format</strong>
+                      {detail.problem.input_format}
+                    </div>
+                  )}
+                  {detail.problem.output_format && (
+                    <div className="p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 text-slate-300">
+                      <strong className="text-slate-200 block mb-0.5">Output Format</strong>
+                      {detail.problem.output_format}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Examples */}
               <div className="space-y-2">
@@ -470,15 +565,26 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
                 ))}
               </div>
 
-              {/* Step-by-Step Mentor Hints */}
+              {/* Progressive Hints */}
               <div className="space-y-2">
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-                  <Lightbulb className="w-3.5 h-3.5" aria-hidden="true" />
-                  Step-by-Step DSA Mentor Hints
-                </h4>
-                {(detail.problem.hints || []).map((h, i) => (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                    <Lightbulb className="w-3.5 h-3.5" aria-hidden="true" />
+                    Progressive Hints ({Math.min(revealedHints, (detail.problem.hints || []).length)}/{(detail.problem.hints || []).length})
+                  </h4>
+                  {revealedHints < (detail.problem.hints || []).length && (
+                    <button
+                      type="button"
+                      onClick={() => setRevealedHints((h) => h + 1)}
+                      className="text-[11px] text-amber-300 hover:text-amber-200 cursor-pointer"
+                    >
+                      Show Next Hint →
+                    </button>
+                  )}
+                </div>
+                {(detail.problem.hints || []).slice(0, revealedHints).map((h, i) => (
                   <div key={i} className="p-3 rounded-xl bg-amber-500/5 border border-amber-500/20 text-xs text-slate-200 leading-relaxed">
-                    <strong className="text-amber-300 mr-1.5">Step {i + 1}:</strong>
+                    <strong className="text-amber-300 mr-1.5">Hint {i + 1}:</strong>
                     {h}
                   </div>
                 ))}

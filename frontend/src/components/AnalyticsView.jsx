@@ -83,9 +83,10 @@ function AnalyticsView({ data, loading = false, error = '', theme = 'dark', onRe
     )
   }
 
-  const { is_authenticated = false, recommendation = {} } = data
+  const { is_authenticated = false, recommendation = {}, difficulty_stats = [] } = data
   const strengths = Array.isArray(recommendation?.strengths) ? recommendation.strengths : []
   const weaknesses = Array.isArray(recommendation?.weaknesses) ? recommendation.weaknesses : []
+  const diffStats = Array.isArray(difficulty_stats) ? difficulty_stats : []
 
   const tooltipStyle = {
     backgroundColor: chartColors.tooltipBg,
@@ -166,6 +167,31 @@ function AnalyticsView({ data, loading = false, error = '', theme = 'dark', onRe
           )}
         </div>
       </div>
+
+      {/* Difficulty-wise DSA Performance + Metric Transparency */}
+      {is_authenticated && diffStats.length > 0 && (
+        <div className="glass-card rounded-2xl p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-white">Difficulty-Wise DSA Performance</h3>
+            <span className="text-[11px] text-slate-400">
+              Mastery combines solve accuracy &amp; quiz accuracy — not activity count alone.
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {diffStats.map((ds) => {
+              const pct = ds.attempts > 0 ? Math.round((ds.solved / ds.attempts) * 100) : 0
+              const color = ds.difficulty === 'Easy' ? 'text-emerald-300' : ds.difficulty === 'Medium' ? 'text-amber-300' : 'text-rose-300'
+              return (
+                <div key={ds.difficulty} className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1">
+                  <div className={`text-xs font-semibold ${color}`}>{ds.difficulty}</div>
+                  <div className="text-lg font-bold text-white tabular-nums">{ds.solved} solved</div>
+                  <div className="text-[11px] text-slate-400 tabular-nums">{ds.attempts} attempt(s) • {pct}% pass ratio</div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Charts Row */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">

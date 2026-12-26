@@ -14,6 +14,7 @@ import requests
 from .auth import hash_password, verify_password
 from .config import SEED_PROBLEMS_ON_STARTUP, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_URL
 from .dsa_data import DSA_PROBLEMS, DSA_TOPICS
+from .spaced_repetition import compute_next_review, is_due_for_review
 
 logger = logging.getLogger("codementor.db.supabase")
 DEMO_USER_UUID = "00000000-0000-0000-0000-000000000001"
@@ -318,6 +319,9 @@ class SupabaseDatabase:
         skill_level: str | None = None,
         goal: str | None = None,
         bio: str | None = None,
+        learning_goals: List[str] | None = None,
+        preferred_direction: str | None = None,
+        onboarding_completed: bool | None = None,
     ) -> Dict[str, Any]:
         patch: Dict[str, Any] = {}
         if full_name is not None:
@@ -328,6 +332,12 @@ class SupabaseDatabase:
             patch["goal"] = goal.strip()[:160]
         if bio is not None:
             patch["bio"] = bio.strip()[:500]
+        if learning_goals is not None:
+            patch["learning_goals"] = [str(g).strip()[:80] for g in learning_goals if str(g).strip()][:8]
+        if preferred_direction is not None:
+            patch["preferred_direction"] = preferred_direction.strip()[:80]
+        if onboarding_completed is not None:
+            patch["onboarding_completed"] = bool(onboarding_completed)
         rows = self._req("PATCH", "users", params={"id": f"eq.{_to_uuid(user_id)}"}, json_body=patch) or []
         if not rows:
             raise ValueError("User not found.")
@@ -820,3 +830,165 @@ class SupabaseDatabase:
             },
         )
         return bool(res)
+
+    # ── AI Response Feedback, Bookmarks, Spaced Repetition & Export ──────────
+    def record_ai_feedback(
+        self,
+        user_id: str | None,
+        helpful: bool,
+        mode: str = "explain",
+        provider: str = "demo",
+        history_id: str = "",
+        comment: str = "",
+    ) -> Dict[str, Any]:
+        fid = str(uuid.uuid4())
+        now = _now_iso()
+        self._req(
+            "POST",
+            "ai_feedback",
+            json_body={
+                "id": fid,
+                "user_id": _to_uuid(user_id) if user_id and user_id != "demo-student" else None,
+                "history_id": (history_id or "")[:80],
+                "mode": (mode or "explain")[:32],
+                "provider": (provider or "demo")[:32],
+                "helpful": bool(helpful),
+                "comment": (comment or "").strip()[:1000],
+                "created_at": now,
+            },
+            prefer="return=minimal",
+        )
+        return {"id": fid, "helpful": bool(helpful), "mode": mode, "created_at": now}
+
+    def get_ai_feedback_stats(self) -> Dict[str, Any]:
+        try:
+            rows = self._req("GET", "ai_feedback", params={"select": "helpful"}) or []
+        except Exception:
+            return {"total": 0, "helpful": 0, "not_helpful": 0, "helpful_rate": None}
+        total = len(rows)
+        helpful_cnt = sum(1 for r in rows if r.get("helpful"))
+        return {
+            "total": total,
+            "helpful": helpful_cnt,
+            "not_helpful": total - helpful_cnt,
+            "helpful_rate": round((helpful_cnt / total) * 100.0, 1) if total else None,
+        }
+
+    def get_bookmarked_problem_ids(self, user_id: str) -> List[str]:
+        try:
+            rows = self._req("GET", "problem_bookmarks", params={"user_id": f"eq.{_to_uuid(user_id)}", "select": "problem_id", "order": "created_at.desc"}) or []
+            return [str(r["problem_id"]) for r in rows]
+        except Exception:
+            return []
+
+    def toggle_problem_bookmark(self, user_id: str, problem_id: str) -> bool:
+        uid = _to_uuid(user_id)
+        existing = self._req("GET", "problem_bookmarks", params={"user_id": f"eq.{uid}", "problem_id": f"eq.{problem_id}", "limit": 1}) or []
+        if existing:
+            self._req("DELETE", "problem_bookmarks", params={"user_id": f"eq.{uid}", "problem_id": f"eq.{problem_id}"}, prefer="return=minimal")
+            return False
+        self._req("POST", "problem_bookmarks", json_body={"user_id": uid, "problem_id": problem_id, "created_at": _now_iso()}, prefer="return=minimal")
+        return True
+
+    def get_problem_attempts_map(self, user_id: str) -> Dict[str, int]:
+        rows = self._req("GET", "submissions", params={"user_id": f"eq.{_to_uuid(user_id)}", "select": "problem_id"}) or []
+        out: Dict[str, int] = {}
+        for r in rows:
+            pid = r.get("problem_id")
+            if pid:
+                out[pid] = out.get(pid, 0) + 1
+        return out
+
+    def get_difficulty_stats(self, user_id: str) -> List[Dict[str, Any]]:
+        probs = {p["id"]: p["difficulty"] for p in (self.list_problems() or [])}
+        rows = self._req("GET", "submissions", params={"user_id": f"eq.{_to_uuid(user_id)}", "select": "problem_id,status"}) or []
+        solved: Dict[str, set[str]] = {"Easy": set(), "Medium": set(), "Hard": set()}
+        attempts: Dict[str, int] = {"Easy": 0, "Medium": 0, "Hard": 0}
+        for r in rows:
+            diff = probs.get(r.get("problem_id"))
+            if diff not in attempts:
+                continue
+            attempts[diff] += 1
+            if r.get("status") == "Passed":
+                solved[diff].add(r["problem_id"])
+        return [{"difficulty": d, "solved": len(solved[d]), "attempts": attempts[d]} for d in ("Easy", "Medium", "Hard")]
+
+    def record_revision_outcome(self, user_id: str, topic: str, quality: int, concept: str = "") -> Dict[str, Any]:
+        if not topic or topic == "Mixed":
+            return {}
+        uid = _to_uuid(user_id)
+        now_dt = datetime.now(timezone.utc)
+        rows = self._req("GET", "revision_schedules", params={"user_id": f"eq.{uid}", "topic": f"eq.{topic}", "limit": 1}) or []
+        row = rows[0] if rows else None
+        sched = compute_next_review(
+            repetitions=int(row["repetitions"]) if row else 0,
+            interval_days=int(row["interval_days"]) if row else 1,
+            ease_factor=float(row["ease_factor"]) if row else 2.5,
+            quality=quality,
+            now=now_dt,
+        )
+        new_mistakes = (int(row["mistake_count"]) if row else 0) + (1 if quality < 3 else 0)
+        new_concept = (concept or (row.get("concept") if row else "") or topic)[:120]
+        payload = {
+            "user_id": uid,
+            "topic": topic,
+            "concept": new_concept,
+            "mistake_count": new_mistakes,
+            "updated_at": now_dt.isoformat(),
+            **sched,
+        }
+        if row:
+            self._req("PATCH", "revision_schedules", params={"id": f"eq.{row['id']}"}, json_body=payload, prefer="return=minimal")
+            rid = row["id"]
+        else:
+            rid = str(uuid.uuid4())
+            self._req("POST", "revision_schedules", json_body={"id": rid, **payload}, prefer="return=minimal")
+        return {"id": rid, **payload}
+
+    def get_revision_schedules(self, user_id: str) -> List[Dict[str, Any]]:
+        try:
+            today = datetime.now(timezone.utc).date().isoformat()
+            rows = self._req("GET", "revision_schedules", params={"user_id": f"eq.{_to_uuid(user_id)}", "order": "next_review_date.asc,mistake_count.desc"}) or []
+            for r in rows:
+                r["is_due"] = is_due_for_review(r.get("next_review_date"), today)
+            return rows
+        except Exception:
+            return []
+
+    def export_user_data(self, user_id: str) -> Dict[str, Any]:
+        uid = _to_uuid(user_id)
+        return {
+            "exported_at": _now_iso(),
+            "user": self.get_user(user_id),
+            "learning_progress": self.get_progress(user_id),
+            "submissions": self._req("GET", "submissions", params={"user_id": f"eq.{uid}", "order": "created_at.desc"}) or [],
+            "quiz_results": self._req("GET", "quiz_results", params={"user_id": f"eq.{uid}", "order": "created_at.desc"}) or [],
+            "ai_history": self._req("GET", "ai_history", params={"user_id": f"eq.{uid}", "order": "created_at.desc"}) or [],
+            "interview_sessions": self._req("GET", "interview_sessions", params={"user_id": f"eq.{uid}", "order": "created_at.desc"}) or [],
+            "saved_snippets": self.list_snippets(user_id),
+            "bookmarked_problems": self.get_bookmarked_problem_ids(user_id),
+            "revision_schedules": self.get_revision_schedules(user_id),
+        }
+
+    def create_password_reset_token(self, email: str, token_hash: str, expires_at: int) -> bool:
+        norm_email = email.strip().lower()
+        rows = self._req("GET", "users", params={"email": f"eq.{norm_email}", "select": "id", "limit": 1}) or []
+        if not rows:
+            return False
+        self._req(
+            "POST",
+            "password_reset_tokens",
+            json_body={"token_hash": token_hash, "user_id": rows[0]["id"], "expires_at": int(expires_at), "used": False, "created_at": _now_iso()},
+            prefer="resolution=merge-duplicates,return=minimal",
+        )
+        return True
+
+    def consume_password_reset_token(self, token_hash: str, new_password: str) -> str | None:
+        now = int(datetime.now(timezone.utc).timestamp())
+        rows = self._req("GET", "password_reset_tokens", params={"token_hash": f"eq.{token_hash}", "limit": 1}) or []
+        if not rows or rows[0].get("used") or int(rows[0].get("expires_at", 0)) < now:
+            return None
+        uid = str(rows[0]["user_id"])
+        self._req("PATCH", "password_reset_tokens", params={"token_hash": f"eq.{token_hash}"}, json_body={"used": True}, prefer="return=minimal")
+        self._req("PATCH", "users", params={"id": f"eq.{uid}"}, json_body={"password_hash": hash_password(new_password)}, prefer="return=minimal")
+        return uid

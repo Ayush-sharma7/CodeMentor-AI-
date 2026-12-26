@@ -81,7 +81,13 @@ export default function LegalModal({ open, initialTab = 'privacy', onClose }) {
               <section className="space-y-1">
                 <h4 className="font-semibold text-white">Data stored for registered accounts</h4>
                 <p>
-                  When you create an account, CodeMentor AI stores your profile details (name, email, skill level, goal, bio), salted <code>scrypt</code> password hash, DSA submissions, learning progress, quiz results, AI conversation summaries, mock interview sessions, saved code snippets, and submitted feedback.
+                  When you create an account, CodeMentor AI stores your profile details (name, email, skill level, learning goals, preferred direction, bio), salted <code>scrypt</code> password hash, DSA submissions, problem bookmarks, spaced-repetition revision schedules, learning progress, quiz results, AI conversation summaries, AI helpful/not-helpful feedback, mock interview sessions, saved code snippets, and submitted platform feedback.
+                </p>
+              </section>
+              <section className="space-y-1">
+                <h4 className="font-semibold text-white">Data export, sessions &amp; account deletion</h4>
+                <p>
+                  You can download a JSON copy of your account data via <strong>Profile &amp; Preferences → Export My Data</strong>, revoke every active session across devices via <strong>Log Out All Devices</strong>, or permanently delete your account (deleting user records, submissions, progress, bookmarks, revision schedules, quizzes, AI history, interviews, and snippets while anonymizing feedback).
                 </p>
               </section>
               <section className="space-y-1">

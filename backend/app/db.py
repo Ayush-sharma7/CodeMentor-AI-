@@ -12,6 +12,7 @@ from typing import Any, Dict, List
 from .auth import hash_password, verify_password
 from .config import SQLITE_DB_PATH
 from .dsa_data import DSA_PROBLEMS, DSA_TOPICS
+from .spaced_repetition import compute_next_review, is_due_for_review
 
 
 def _now_iso() -> str:
@@ -196,19 +197,66 @@ class LocalDatabase:
                     PRIMARY KEY (subject, usage_date)
                 );
 
+                CREATE TABLE IF NOT EXISTS ai_feedback (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT,
+                    history_id TEXT DEFAULT '',
+                    mode TEXT NOT NULL DEFAULT 'explain',
+                    provider TEXT NOT NULL DEFAULT 'demo',
+                    helpful INTEGER NOT NULL,
+                    comment TEXT DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS problem_bookmarks (
+                    user_id TEXT NOT NULL,
+                    problem_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (user_id, problem_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS revision_schedules (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    topic TEXT NOT NULL,
+                    concept TEXT DEFAULT '',
+                    repetitions INTEGER NOT NULL DEFAULT 0,
+                    interval_days INTEGER NOT NULL DEFAULT 1,
+                    ease_factor REAL NOT NULL DEFAULT 2.5,
+                    mistake_count INTEGER NOT NULL DEFAULT 0,
+                    last_quality INTEGER NOT NULL DEFAULT 2,
+                    next_review_date TEXT NOT NULL,
+                    last_reviewed_at TEXT,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(user_id, topic)
+                );
+
+                CREATE TABLE IF NOT EXISTS password_reset_tokens (
+                    token_hash TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    used INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_submissions_user_created ON submissions(user_id, created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_quiz_results_user_created ON quiz_results(user_id, created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_ai_history_user_created ON ai_history(user_id, created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_interview_user_created ON interview_sessions(user_id, created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_snippets_user_created ON saved_snippets(user_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_ai_feedback_user_created ON ai_feedback(user_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_revision_user_due ON revision_schedules(user_id, next_review_date);
                 """
             )
-            # Safe migration for existing SQLite databases created before auth fields
+            # Safe migration for existing SQLite databases created before auth/onboarding fields
             existing_cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
             for col_name, col_def in (
                 ("password_hash", "TEXT DEFAULT ''"),
                 ("goal", "TEXT DEFAULT 'Master DSA & ace coding interviews'"),
                 ("bio", "TEXT DEFAULT ''"),
+                ("learning_goals", "TEXT DEFAULT '[]'"),
+                ("preferred_direction", "TEXT DEFAULT ''"),
+                ("onboarding_completed", "INTEGER DEFAULT 0"),
             ):
                 if col_name not in existing_cols:
                     conn.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}")
@@ -354,6 +402,16 @@ class LocalDatabase:
     def _sanitize_user(self, row: sqlite3.Row | Dict[str, Any]) -> Dict[str, Any]:
         d = dict(row)
         d.pop("password_hash", None)
+        raw_goals = d.get("learning_goals")
+        if isinstance(raw_goals, str):
+            try:
+                d["learning_goals"] = json.loads(raw_goals) if raw_goals else []
+            except Exception:
+                d["learning_goals"] = []
+        elif not isinstance(raw_goals, list):
+            d["learning_goals"] = []
+        d["onboarding_completed"] = bool(d.get("onboarding_completed"))
+        d["preferred_direction"] = d.get("preferred_direction") or ""
         return d
 
     def get_user(self, user_id: str = "demo-student") -> Dict[str, Any]:
@@ -437,6 +495,9 @@ class LocalDatabase:
         skill_level: str | None = None,
         goal: str | None = None,
         bio: str | None = None,
+        learning_goals: List[str] | None = None,
+        preferred_direction: str | None = None,
+        onboarding_completed: bool | None = None,
     ) -> Dict[str, Any]:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
@@ -450,9 +511,20 @@ class LocalDatabase:
             )
             new_goal = goal.strip()[:160] if goal is not None else (row["goal"] or "")
             new_bio = bio.strip()[:500] if bio is not None else (row["bio"] or "")
+            keys = row.keys()
+            cur_goals = row["learning_goals"] if "learning_goals" in keys and row["learning_goals"] else "[]"
+            new_goals_json = (
+                json.dumps([str(g).strip()[:80] for g in learning_goals if str(g).strip()][:8])
+                if learning_goals is not None
+                else cur_goals
+            )
+            cur_dir = row["preferred_direction"] if "preferred_direction" in keys and row["preferred_direction"] else ""
+            new_dir = preferred_direction.strip()[:80] if preferred_direction is not None else cur_dir
+            cur_onb = int(row["onboarding_completed"] or 0) if "onboarding_completed" in keys else 0
+            new_onb = int(bool(onboarding_completed)) if onboarding_completed is not None else cur_onb
             conn.execute(
-                "UPDATE users SET full_name = ?, skill_level = ?, goal = ?, bio = ? WHERE id = ?",
-                (new_name, new_level, new_goal, new_bio, user_id),
+                "UPDATE users SET full_name = ?, skill_level = ?, goal = ?, bio = ?, learning_goals = ?, preferred_direction = ?, onboarding_completed = ? WHERE id = ?",
+                (new_name, new_level, new_goal, new_bio, new_goals_json, new_dir, new_onb, user_id),
             )
             updated = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
             conn.commit()
@@ -481,6 +553,10 @@ class LocalDatabase:
             conn.execute("DELETE FROM ai_history WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM interview_sessions WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM saved_snippets WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM problem_bookmarks WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM revision_schedules WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM password_reset_tokens WHERE user_id = ?", (user_id,))
+            conn.execute("UPDATE ai_feedback SET user_id = NULL WHERE user_id = ?", (user_id,))
             conn.execute("UPDATE feedback SET user_id = NULL WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
             conn.commit()
@@ -1225,3 +1301,209 @@ class LocalDatabase:
     def clear_rate_limits(self) -> None:
         with self._connect() as conn:
             conn.execute("DELETE FROM rate_limit_counters")
+
+    # ── AI Response Feedback ────────────────────────────────────────────────
+    def record_ai_feedback(
+        self,
+        user_id: str | None,
+        helpful: bool,
+        mode: str = "explain",
+        provider: str = "demo",
+        history_id: str = "",
+        comment: str = "",
+    ) -> Dict[str, Any]:
+        fid = str(uuid.uuid4())
+        now = _now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO ai_feedback (id, user_id, history_id, mode, provider, helpful, comment, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (fid, user_id, (history_id or "")[:80], (mode or "explain")[:32], (provider or "demo")[:32], 1 if helpful else 0, (comment or "").strip()[:1000], now),
+            )
+        return {"id": fid, "helpful": bool(helpful), "mode": mode, "created_at": now}
+
+    def get_ai_feedback_stats(self) -> Dict[str, Any]:
+        with self._connect() as conn:
+            total, helpful_cnt = conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(helpful), 0) FROM ai_feedback"
+            ).fetchone()
+            total = int(total or 0)
+            helpful_cnt = int(helpful_cnt or 0)
+            return {
+                "total": total,
+                "helpful": helpful_cnt,
+                "not_helpful": total - helpful_cnt,
+                "helpful_rate": round((helpful_cnt / total) * 100.0, 1) if total else None,
+            }
+
+    # ── Problem Bookmarks ───────────────────────────────────────────────────
+    def get_bookmarked_problem_ids(self, user_id: str) -> List[str]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT problem_id FROM problem_bookmarks WHERE user_id = ? ORDER BY created_at DESC",
+                (user_id,),
+            ).fetchall()
+            return [str(r["problem_id"]) for r in rows]
+
+    def toggle_problem_bookmark(self, user_id: str, problem_id: str) -> bool:
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT 1 FROM problem_bookmarks WHERE user_id = ? AND problem_id = ?",
+                (user_id, problem_id),
+            ).fetchone()
+            if existing:
+                conn.execute("DELETE FROM problem_bookmarks WHERE user_id = ? AND problem_id = ?", (user_id, problem_id))
+                return False
+            conn.execute(
+                "INSERT INTO problem_bookmarks (user_id, problem_id, created_at) VALUES (?, ?, ?)",
+                (user_id, problem_id, _now_iso()),
+            )
+            return True
+
+    def get_problem_attempts_map(self, user_id: str) -> Dict[str, int]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT problem_id, COUNT(*) AS cnt FROM submissions WHERE user_id = ? AND problem_id IS NOT NULL GROUP BY problem_id",
+                (user_id,),
+            ).fetchall()
+            return {str(r["problem_id"]): int(r["cnt"]) for r in rows}
+
+    def get_difficulty_stats(self, user_id: str) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT p.difficulty,
+                       COUNT(DISTINCT CASE WHEN s.status = 'Passed' THEN s.problem_id END) AS solved,
+                       COUNT(s.id) AS attempts
+                FROM submissions s
+                JOIN problems p ON p.id = s.problem_id
+                WHERE s.user_id = ?
+                GROUP BY p.difficulty
+                """,
+                (user_id,),
+            ).fetchall()
+            by_diff = {r["difficulty"]: {"difficulty": r["difficulty"], "solved": int(r["solved"]), "attempts": int(r["attempts"])} for r in rows}
+            return [by_diff.get(d, {"difficulty": d, "solved": 0, "attempts": 0}) for d in ("Easy", "Medium", "Hard")]
+
+    # ── Spaced Repetition Schedules (SM-2) ──────────────────────────────────
+    def record_revision_outcome(self, user_id: str, topic: str, quality: int, concept: str = "") -> Dict[str, Any]:
+        if not topic or topic == "Mixed":
+            return {}
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM revision_schedules WHERE user_id = ? AND topic = ?",
+                (user_id, topic),
+            ).fetchone()
+            prev_reps = int(row["repetitions"]) if row else 0
+            prev_int = int(row["interval_days"]) if row else 1
+            prev_ef = float(row["ease_factor"]) if row else 2.5
+            prev_mistakes = int(row["mistake_count"]) if row else 0
+            sched = compute_next_review(
+                repetitions=prev_reps,
+                interval_days=prev_int,
+                ease_factor=prev_ef,
+                quality=quality,
+                now=now_dt,
+            )
+            new_mistakes = prev_mistakes + (1 if quality < 3 else 0)
+            new_concept = (concept or (row["concept"] if row else "") or topic)[:120]
+            if row:
+                conn.execute(
+                    """
+                    UPDATE revision_schedules
+                    SET concept = ?, repetitions = ?, interval_days = ?, ease_factor = ?,
+                        mistake_count = ?, last_quality = ?, next_review_date = ?, last_reviewed_at = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        new_concept, sched["repetitions"], sched["interval_days"], sched["ease_factor"],
+                        new_mistakes, sched["last_quality"], sched["next_review_date"], sched["last_reviewed_at"],
+                        now, row["id"],
+                    ),
+                )
+                rid = row["id"]
+            else:
+                rid = str(uuid.uuid4())
+                conn.execute(
+                    """
+                    INSERT INTO revision_schedules
+                    (id, user_id, topic, concept, repetitions, interval_days, ease_factor, mistake_count, last_quality, next_review_date, last_reviewed_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        rid, user_id, topic, new_concept, sched["repetitions"], sched["interval_days"],
+                        sched["ease_factor"], new_mistakes, sched["last_quality"], sched["next_review_date"],
+                        sched["last_reviewed_at"], now,
+                    ),
+                )
+            return {"id": rid, "topic": topic, "concept": new_concept, "mistake_count": new_mistakes, **sched}
+
+    def get_revision_schedules(self, user_id: str) -> List[Dict[str, Any]]:
+        today = datetime.now(timezone.utc).date().isoformat()
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM revision_schedules WHERE user_id = ? ORDER BY next_review_date ASC, mistake_count DESC",
+                (user_id,),
+            ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["is_due"] = is_due_for_review(d.get("next_review_date"), today)
+                out.append(d)
+            return out
+
+    # ── Account Data Export ─────────────────────────────────────────────────
+    def export_user_data(self, user_id: str) -> Dict[str, Any]:
+        with self._connect() as conn:
+            user = self.get_user(user_id)
+            subs = [dict(r) for r in conn.execute("SELECT * FROM submissions WHERE user_id = ? ORDER BY created_at DESC", (user_id,)).fetchall()]
+            prog = self.get_progress(user_id)
+            quizzes = [dict(r) for r in conn.execute("SELECT * FROM quiz_results WHERE user_id = ? ORDER BY created_at DESC", (user_id,)).fetchall()]
+            ai_hist = [dict(r) for r in conn.execute("SELECT * FROM ai_history WHERE user_id = ? ORDER BY created_at DESC", (user_id,)).fetchall()]
+            interviews = [dict(r) for r in conn.execute("SELECT * FROM interview_sessions WHERE user_id = ? ORDER BY created_at DESC", (user_id,)).fetchall()]
+            snippets = self.list_snippets(user_id)
+            bookmarks = self.get_bookmarked_problem_ids(user_id)
+            revisions = self.get_revision_schedules(user_id)
+        return {
+            "exported_at": _now_iso(),
+            "user": user,
+            "learning_progress": prog,
+            "submissions": subs,
+            "quiz_results": quizzes,
+            "ai_history": ai_hist,
+            "interview_sessions": interviews,
+            "saved_snippets": snippets,
+            "bookmarked_problems": bookmarks,
+            "revision_schedules": revisions,
+        }
+
+    # ── Password Reset Tokens (Hashed, Single-Use, Expiring) ────────────────
+    def create_password_reset_token(self, email: str, token_hash: str, expires_at: int) -> bool:
+        norm_email = email.strip().lower()
+        with self._connect() as conn:
+            row = conn.execute("SELECT id FROM users WHERE email = ?", (norm_email,)).fetchone()
+            if not row:
+                return False
+            conn.execute(
+                "INSERT OR REPLACE INTO password_reset_tokens (token_hash, user_id, expires_at, used, created_at) VALUES (?, ?, ?, 0, ?)",
+                (token_hash, row["id"], int(expires_at), _now_iso()),
+            )
+            return True
+
+    def consume_password_reset_token(self, token_hash: str, new_password: str) -> str | None:
+        now = int(datetime.now(timezone.utc).timestamp())
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT user_id, expires_at, used FROM password_reset_tokens WHERE token_hash = ?",
+                (token_hash,),
+            ).fetchone()
+            if not row or int(row["used"]) or int(row["expires_at"]) < now:
+                return None
+            uid = str(row["user_id"])
+            conn.execute("UPDATE password_reset_tokens SET used = 1 WHERE token_hash = ?", (token_hash,))
+            conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(new_password), uid))
+            return uid

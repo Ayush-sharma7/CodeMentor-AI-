@@ -39,6 +39,7 @@ function DashboardView({
 }) {
   const toast = useToast()
   const [exportingFormat, setExportingFormat] = useState('')
+  const [markingTopic, setMarkingTopic] = useState('')
 
   const chartColors = useMemo(() => getChartTheme(theme), [theme])
 
@@ -104,7 +105,24 @@ function DashboardView({
     recent_submissions = [],
     recommendation = {},
     ai_history = [],
+    due_revisions = [],
   } = data
+
+  const safeDueRevisions = Array.isArray(due_revisions) ? due_revisions : []
+
+  const handleMarkUnderstood = async (topic) => {
+    if (markingTopic) return
+    setMarkingTopic(topic)
+    try {
+      await api.reviewRevision({ topic, quality: 5, concept: topic })
+      toast.success(`Scheduled next spaced-repetition review for ${topic}.`)
+      onRetry?.()
+    } catch (err) {
+      toast.error(err?.message || 'Could not update revision schedule.')
+    } finally {
+      setMarkingTopic('')
+    }
+  }
 
   const safeProgress = Array.isArray(progress) ? progress : []
   const safeRecentTopics = Array.isArray(recently_studied_topics) ? recently_studied_topics : []
@@ -360,6 +378,52 @@ function DashboardView({
           )
         })}
       </section>
+
+      {/* Spaced Repetition Revision Reminders */}
+      {is_authenticated && safeDueRevisions.length > 0 && (
+        <section aria-label="Due for revision" className="glass-card rounded-2xl p-4 sm:p-5 border border-amber-500/30 bg-amber-500/5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-white">Due for Revision (Spaced Repetition)</h3>
+              <p className="text-[11px] text-slate-400">
+                Topics scheduled for review based on your recent mistakes and SM-2 intervals.
+              </p>
+            </div>
+            <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 font-semibold">
+              {safeDueRevisions.length} due
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {safeDueRevisions.map((rev) => (
+              <div key={rev.topic} className="p-3 rounded-xl bg-slate-900/90 border border-slate-800 flex flex-col justify-between gap-2 text-xs">
+                <div className="min-w-0">
+                  <div className="font-semibold text-white truncate">{rev.topic}</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">
+                    {rev.mistake_count || 0} mistake(s) • Interval {rev.interval_days || 1}d
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate?.('dsa')}
+                    className="px-2.5 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 text-[11px] font-medium cursor-pointer"
+                  >
+                    Practice
+                  </button>
+                  <button
+                    type="button"
+                    disabled={markingTopic === rev.topic}
+                    onClick={() => handleMarkUnderstood(rev.topic)}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-50 text-emerald-300 border border-emerald-500/30 text-[11px] font-medium cursor-pointer"
+                  >
+                    {markingTopic === rev.topic ? 'Saving...' : 'Mark Understood'}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Activity Chart + Recently Studied */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">

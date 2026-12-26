@@ -110,7 +110,7 @@ class RAGQualityTests(unittest.TestCase):
         hits = self.rag.retrieve("dynamic programming memoization overlapping subproblems", top_k=3)
         self.assertGreaterEqual(len(hits), 1)
         self.assertEqual(hits[0]["source"], "dynamic_programming.md")
-        self.assertEqual(hits[0]["retrieval_method"], "tfidf-lexical")
+        self.assertIn(hits[0]["retrieval_method"], ("hybrid-bm25+tfidf", "hybrid-rrf-semantic"))
         self.assertIn("heading_path", hits[0])
         self.assertGreater(hits[0]["char_count"], 0)
 

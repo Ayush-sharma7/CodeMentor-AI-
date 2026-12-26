@@ -25,6 +25,7 @@ import {
   AlertTriangle,
   RotateCcw,
   Activity,
+  Settings,
 } from 'lucide-react'
 import { api, authStorage } from './api.js'
 import { clearUserDrafts } from './draftStorage.js'
@@ -56,17 +57,39 @@ const InterviewView = lazy(() => import('./components/InterviewView.jsx'))
 const RoadmapView = lazy(() => import('./components/RoadmapView.jsx'))
 const SnippetsView = lazy(() => import('./components/SnippetsView.jsx'))
 
-const NAV_ITEMS = [
-  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'assistant', label: 'AI Workspace', icon: Sparkles },
-  { id: 'dsa', label: 'DSA Learning', icon: BookOpen },
-  { id: 'playground', label: 'Playground', icon: TerminalSquare },
-  { id: 'quiz', label: 'AI Quiz', icon: HelpCircle },
-  { id: 'interview', label: 'Interview Prep', icon: Briefcase },
-  { id: 'roadmap', label: 'Roadmap', icon: Map },
-  { id: 'snippets', label: 'Saved Snippets', icon: Bookmark },
-  { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+const NAV_GROUPS = [
+  {
+    label: 'Overview',
+    items: [
+      { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+      { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+    ],
+  },
+  {
+    label: 'Learn',
+    items: [
+      { id: 'assistant', label: 'AI Workspace', icon: Sparkles },
+      { id: 'dsa', label: 'DSA Learning', icon: BookOpen },
+      { id: 'roadmap', label: 'Roadmap', icon: Map },
+    ],
+  },
+  {
+    label: 'Practice',
+    items: [
+      { id: 'playground', label: 'Playground', icon: TerminalSquare },
+      { id: 'quiz', label: 'AI Quiz', icon: HelpCircle },
+      { id: 'interview', label: 'Interview Prep', icon: Briefcase },
+    ],
+  },
+  {
+    label: 'My Resources',
+    items: [
+      { id: 'snippets', label: 'Saved Snippets', icon: Bookmark },
+    ],
+  },
 ]
+
+const NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items)
 
 function AppShell() {
   const toast = useToast()
@@ -303,9 +326,43 @@ function AppShell() {
     (user) => {
       setAuthUser(user)
       toast.success(`Welcome, ${user.full_name}!`)
+      if (user && user.onboarding_completed === false && user.id !== 'demo-student') {
+        try {
+          const seenKey = `cm_onb_seen_${user.id}`
+          if (!localStorage.getItem(seenKey)) {
+            localStorage.setItem(seenKey, '1')
+            setOnboardingOpen(true)
+          }
+        } catch {
+          // ignore storage errors
+        }
+      }
       refreshDashboard({ silent: true })
     },
     [refreshDashboard, toast]
+  )
+
+  const handleSaveOnboardingPreferences = useCallback(
+    async (prefs) => {
+      if (!authUser) {
+        try {
+          localStorage.setItem('cm_guest_prefs', JSON.stringify(prefs))
+        } catch {
+          // ignore
+        }
+        return
+      }
+      if (authUser.id === 'demo-student') return
+      try {
+        const res = await api.auth.updateProfile(prefs)
+        setAuthUser((prev) => ({ ...(prev || {}), ...res.user }))
+        toast.success('Learning preferences saved.')
+        refreshDashboard({ silent: true })
+      } catch (err) {
+        toast.error(err?.message || 'Could not save onboarding preferences.')
+      }
+    },
+    [authUser, refreshDashboard, toast]
   )
 
   const handleProfileUpdated = useCallback(
@@ -538,29 +595,50 @@ function AppShell() {
           </button>
         </div>
 
-        <nav aria-label="Main modules" className="flex-1 p-2.5 space-y-1 overflow-y-auto">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon
-            const active = tab === item.id
-            return (
-              <button
-                key={item.id}
-                type="button"
-                aria-current={active ? 'page' : undefined}
-                aria-label={sidebarCollapsed ? item.label : undefined}
-                onClick={() => navigate(item.id)}
-                title={sidebarCollapsed ? item.label : undefined}
-                className={`w-full flex items-center ${sidebarCollapsed ? 'lg:justify-center' : ''} gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition cursor-pointer ${
-                  active
-                    ? 'bg-indigo-500/15 text-indigo-200 border border-indigo-400/30'
-                    : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900 border border-transparent'
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
-              </button>
-            )
-          })}
+        <nav aria-label="Main modules" className="flex-1 p-2.5 space-y-3 overflow-y-auto">
+          {NAV_GROUPS.map((group) => (
+            <div key={group.label} className="space-y-1">
+              {!sidebarCollapsed && (
+                <p className="px-3 pt-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  {group.label}
+                </p>
+              )}
+              {group.items.map((item) => {
+                const Icon = item.icon
+                const active = tab === item.id
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-current={active ? 'page' : undefined}
+                    aria-label={sidebarCollapsed ? item.label : undefined}
+                    onClick={() => navigate(item.id)}
+                    title={sidebarCollapsed ? item.label : undefined}
+                    className={`w-full flex items-center ${sidebarCollapsed ? 'lg:justify-center' : ''} gap-3 px-3 py-2 rounded-xl text-sm font-medium transition cursor-pointer ${
+                      active
+                        ? 'bg-indigo-500/15 text-indigo-200 border border-indigo-400/30'
+                        : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900 border border-transparent'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                  </button>
+                )
+              })}
+              {group.label === 'My Resources' && authUser && (
+                <button
+                  type="button"
+                  aria-label={sidebarCollapsed ? 'Profile & Settings' : undefined}
+                  onClick={() => setProfileModalOpen(true)}
+                  title={sidebarCollapsed ? 'Profile & Settings' : undefined}
+                  className={`w-full flex items-center ${sidebarCollapsed ? 'lg:justify-center' : ''} gap-3 px-3 py-2 rounded-xl text-sm font-medium text-slate-400 hover:text-slate-100 hover:bg-slate-900 border border-transparent transition cursor-pointer`}
+                >
+                  <Settings className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  {!sidebarCollapsed && <span className="truncate">Profile &amp; Settings</span>}
+                </button>
+              )}
+            </div>
+          ))}
         </nav>
 
         <div className="p-3 border-t border-slate-800/80 space-y-2 text-[11px] shrink-0">
@@ -855,7 +933,9 @@ function AppShell() {
       <FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
       <OnboardingModal
         open={onboardingOpen}
+        user={authUser}
         onClose={() => setOnboardingOpen(false)}
+        onSavePreferences={handleSaveOnboardingPreferences}
         onQuickAction={handleOnboardingAction}
       />
       <LegalModal open={legalOpen} onClose={() => setLegalOpen(false)} />

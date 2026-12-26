@@ -32,6 +32,7 @@ export default function InterviewView({ onRefreshDashboard }) {
   const toast = useToast()
   const [topic, setTopic] = useState('Arrays')
   const [difficulty, setDifficulty] = useState('Beginner')
+  const [interviewMode, setInterviewMode] = useState('technical')
   const [session, setSession] = useState(null)
   const [showHint, setShowHint] = useState(false)
   const [answer, setAnswer] = useState('')
@@ -86,7 +87,7 @@ export default function InterviewView({ onRefreshDashboard }) {
     setEvalAiUnavailable(false)
     setEvalAiError('')
     try {
-      const res = await api.interview.start({ topic, difficulty })
+      const res = await api.interview.start({ topic, difficulty, interview_mode: interviewMode })
       if (!mountedRef.current) return
       setSession(res.session)
       setStartAiUnavailable(!!res.ai_unavailable)
@@ -130,21 +131,40 @@ export default function InterviewView({ onRefreshDashboard }) {
         {/* Controls */}
         <div className="glass-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
-            <label htmlFor="interview-topic-select" className="sr-only">
-              Interview topic
-            </label>
-            <select
-              id="interview-topic-select"
-              value={topic}
-              onChange={(e) => setTopic(e.target.value)}
-              className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none focus:border-indigo-400"
-            >
-              {TOPICS.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
+            <div role="group" aria-label="Interview mode" className="inline-flex rounded-xl p-0.5 bg-slate-900 border border-slate-700">
+              {[{ id: 'technical', label: 'Technical' }, { id: 'hr', label: 'HR' }, { id: 'mixed', label: 'Mixed' }].map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  aria-pressed={interviewMode === m.id}
+                  onClick={() => setInterviewMode(m.id)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                    interviewMode === m.id ? 'bg-cyan-500/25 text-cyan-200' : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {m.label}
+                </button>
               ))}
-            </select>
+            </div>
+            {interviewMode !== 'hr' && (
+              <>
+                <label htmlFor="interview-topic-select" className="sr-only">
+                  Interview topic
+                </label>
+                <select
+                  id="interview-topic-select"
+                  value={topic}
+                  onChange={(e) => setTopic(e.target.value)}
+                  className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none focus:border-indigo-400"
+                >
+                  {TOPICS.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
             <div role="group" aria-label="Interview difficulty" className="inline-flex rounded-xl p-0.5 bg-slate-900 border border-slate-700">
               {['Beginner', 'Intermediate', 'Advanced'].map((lvl) => (
                 <button
@@ -316,6 +336,24 @@ export default function InterviewView({ onRefreshDashboard }) {
                     </span>
                   </div>
                 </div>
+
+                {evaluation.feedback?.rubric && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                    {[
+                      { label: 'Correctness', val: evaluation.feedback.rubric.technical_correctness },
+                      { label: 'Approach', val: evaluation.feedback.rubric.problem_solving_approach },
+                      { label: 'Clarity', val: evaluation.feedback.rubric.explanation_clarity },
+                      { label: 'Complexity', val: evaluation.feedback.rubric.complexity_analysis },
+                    ]
+                      .filter((r) => r.val !== null && r.val !== undefined)
+                      .map((r) => (
+                        <div key={r.label} className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-center">
+                          <div className="text-[10px] uppercase tracking-wider text-slate-400">{r.label}</div>
+                          <div className="text-sm font-bold text-indigo-300 tabular-nums mt-0.5">{r.val}%</div>
+                        </div>
+                      ))}
+                  </div>
+                )}
 
                 {evaluation.feedback?.strengths?.length > 0 && (
                   <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs space-y-1">

@@ -28,11 +28,17 @@ import {
   FileText,
   X,
   Info,
+  ThumbsUp,
+  ThumbsDown,
+  Columns2,
+  Eye,
 } from 'lucide-react'
 import { api } from '../api.js'
 import { loadDraft, saveDraft } from '../draftStorage.js'
 import { downloadTextFile } from '../utils.js'
 import { useToast } from './ToastContext.jsx'
+import CodeTracerPanel from './CodeTracerPanel.jsx'
+import CodeDiffPanel from './CodeDiffPanel.jsx'
 
 const DEFAULT_PYTHON_SNIPPET = `def binary_search(nums, target):
     left, right = 0, len(nums) - 1
@@ -130,7 +136,17 @@ export default function AssistantView({
   const fileInputRef = useRef(null)
 
   const [copied, setCopied] = useState(false)
+  const [copiedResponse, setCopiedResponse] = useState(false)
   const [savingSnippet, setSavingSnippet] = useState(false)
+  const [diffViewMode, setDiffViewMode] = useState('unified')
+  const [hintFirst, setHintFirst] = useState(true)
+  const [fixRevealed, setFixRevealed] = useState(false)
+  const [traceData, setTraceData] = useState(null)
+  const [traceLoading, setTraceLoading] = useState(false)
+  const [traceError, setTraceError] = useState('')
+  const [feedbackSent, setFeedbackSent] = useState(null) // true | false | null
+  const [feedbackComment, setFeedbackComment] = useState('')
+  const [feedbackSubmitting, setFeedbackSubmitting] = useState(false)
   const [chatInput, setChatInput] = useState('')
   const [chatMessages, setChatMessages] = useState([])
   const [chatLoading, setChatLoading] = useState(false)
@@ -168,6 +184,11 @@ export default function AssistantView({
     setValidationError('')
     setRequestError('')
     setRevealedHints(1)
+    setFixRevealed(false)
+    setFeedbackSent(null)
+    setFeedbackComment('')
+    setTraceData(null)
+    setTraceError('')
     if (announce) toast.info('Started a new AI analysis session.')
   }, [toast])
 
@@ -360,6 +381,9 @@ export default function AssistantView({
             setAnalyzedContext(pendingContext)
             setSuggestionDismissed(false)
             setRevealedHints(1)
+            setFixRevealed(false)
+            setFeedbackSent(null)
+            setFeedbackComment('')
           }
         },
         { signal: ac.signal }
@@ -370,6 +394,9 @@ export default function AssistantView({
         setAnalyzedContext(pendingContext)
         setSuggestionDismissed(false)
         setRevealedHints(1)
+        setFixRevealed(false)
+        setFeedbackSent(null)
+        setFeedbackComment('')
         if (finalRes.history_warning) {
           toast.warning(finalRes.history_warning)
         } else if (finalRes.ai_unavailable) {
@@ -552,6 +579,75 @@ export default function AssistantView({
       toast.error(err?.message || 'Could not save snippet. Please sign in first.')
     } finally {
       if (mountedRef.current) setSavingSnippet(false)
+    }
+  }
+
+  const runTrace = async () => {
+    const targetCode = mode === 'generate' ? result?.improved_code || '' : code
+    if (!targetCode.trim()) {
+      toast.warning('Enter Python code first to trace its execution.')
+      return
+    }
+    setTraceLoading(true)
+    setTraceError('')
+    try {
+      const res = await api.traceCode(targetCode, 'python')
+      if (!mountedRef.current) return
+      setTraceData(res)
+      if (res?.supported === false) {
+        toast.info('Some syntax in this snippet is outside visual tracer scope.')
+      }
+    } catch (err) {
+      if (!mountedRef.current) return
+      setTraceError(err?.message || 'Could not trace Python code.')
+    } finally {
+      if (mountedRef.current) setTraceLoading(false)
+    }
+  }
+
+  const copyFullResponse = async () => {
+    if (!result) return
+    const parts = [
+      `Mode: ${getModeLabel(result.mode || mode)} (${result.level || level})`,
+      '',
+      cleanDisplayText(result.summary || ''),
+    ]
+    if (result.hints?.length) {
+      parts.push('', 'Hints:', ...result.hints.map((h, i) => `${i + 1}. ${cleanDisplayText(h)}`))
+    }
+    if (result.improved_code) {
+      parts.push('', 'Suggested Code (unverified):', result.improved_code)
+    }
+    try {
+      await navigator.clipboard.writeText(parts.join('\n'))
+      setCopiedResponse(true)
+      toast.success('Full mentor response copied.')
+      setTimeout(() => {
+        if (mountedRef.current) setCopiedResponse(false)
+      }, 1600)
+    } catch {
+      toast.error('Could not copy response.')
+    }
+  }
+
+  const sendResponseFeedback = async (helpful) => {
+    if (feedbackSubmitting || !result) return
+    setFeedbackSubmitting(true)
+    try {
+      await api.aiFeedback({
+        helpful,
+        mode: result.mode || mode,
+        provider: result.provider || 'demo',
+        comment: feedbackComment.trim(),
+      })
+      if (mountedRef.current) {
+        setFeedbackSent(helpful)
+        toast.success(helpful ? 'Thanks for the feedback!' : 'Feedback recorded — we will use it to improve.')
+      }
+    } catch (err) {
+      toast.error(err?.message || 'Could not save feedback.')
+    } finally {
+      if (mountedRef.current) setFeedbackSubmitting(false)
     }
   }
 
@@ -1385,13 +1481,25 @@ export default function AssistantView({
                     Warnings &amp; AST Findings ({findings.length})
                   </h4>
                   <div className="space-y-2">
-                    {findings.map((f, i) => (
-                      <div key={i} className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs space-y-1">
-                        <div className="flex items-center gap-1.5 font-semibold text-amber-300">
-                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                          <span>
-                            {f.line != null ? `Line ${f.line}: ` : ''}
-                            {f.category || 'Issue'}
+                    {findings.map((f, i) => {
+                      const sev = f.severity || 'warning'
+                      const sevStyle = sev === 'error'
+                        ? 'bg-rose-500/10 border-rose-500/35 text-rose-300'
+                        : sev === 'info'
+                        ? 'bg-cyan-500/10 border-cyan-500/30 text-cyan-300'
+                        : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                      return (
+                      <div key={i} className={`p-3 rounded-xl border text-xs space-y-1 ${sevStyle}`}>
+                        <div className="flex items-center justify-between gap-2 font-semibold">
+                          <span className="inline-flex items-center gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>
+                              {f.line != null ? `Line ${f.line}: ` : ''}
+                              {f.category || 'Issue'}
+                            </span>
+                          </span>
+                          <span className="text-[10px] uppercase px-1.5 py-0.5 rounded bg-slate-900/60 border border-current/30">
+                            {sev}
                           </span>
                         </div>
                         {f.message && <p className="text-slate-200 leading-relaxed">{f.message}</p>}
@@ -1399,7 +1507,7 @@ export default function AssistantView({
                           <p className="text-emerald-300 font-medium">Suggestion: {f.fix}</p>
                         )}
                       </div>
-                    ))}
+                    )})}
                   </div>
                 </section>
               )}
@@ -1445,8 +1553,46 @@ export default function AssistantView({
                 </section>
               )}
 
-              {/* Suggested Code + Diff Accept/Reject */}
+              {/* Visual Step-by-Step Dry Run Tracer */}
+              {mode !== 'generate' && (
+                <CodeTracerPanel
+                  trace={traceData}
+                  loading={traceLoading}
+                  error={traceError}
+                  sourceCode={code}
+                  onRunTrace={runTrace}
+                />
+              )}
+
+              {/* Suggested Code + Diff Accept/Reject (Hint-First in Debug mode) */}
               {result.improved_code && !suggestionDismissed && (
+                result.mode === 'debug' && hintFirst && !fixRevealed ? (
+                  <section aria-label="Hint-first fix gate" className="p-4 rounded-xl bg-indigo-500/10 border border-indigo-500/30 flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-xs text-slate-200 space-y-0.5 min-w-0">
+                      <p className="font-semibold text-indigo-300">Hint-First Debug Mode</p>
+                      <p className="text-slate-400">Try fixing the bug yourself using the hints above before revealing the full suggested patch.</p>
+                    </div>
+                    <div className="flex gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setFixRevealed(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" aria-hidden="true" /> Reveal Suggested Fix
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHintFirst(false)
+                          setFixRevealed(true)
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs cursor-pointer"
+                      >
+                        Always Show
+                      </button>
+                    </div>
+                  </section>
+                ) : (
                 <section aria-label="Suggested Python code" className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
@@ -1460,6 +1606,16 @@ export default function AssistantView({
                       </span>
                     </div>
                     <div className="flex flex-wrap gap-1.5">
+                      {result.code_diff && (
+                        <button
+                          type="button"
+                          onClick={() => setDiffViewMode((m) => (m === 'unified' ? 'side-by-side' : 'unified'))}
+                          className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-lg bg-slate-800 text-cyan-300 border border-slate-700 hover:bg-slate-700 cursor-pointer"
+                        >
+                          <Columns2 className="w-3 h-3" aria-hidden="true" />
+                          {diffViewMode === 'unified' ? 'Side-by-Side' : 'Unified Diff'}
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={savingSnippet}
@@ -1523,31 +1679,71 @@ export default function AssistantView({
                     </div>
                   </div>
                   {result.code_diff && (
-                    <pre
-                      aria-label="Unified diff comparing original and suggested code"
-                      className="p-3 rounded-xl cm-code-block border text-[11px] font-mono leading-relaxed overflow-x-auto"
-                    >
-                      {result.code_diff.split('\n').map((line, i) => {
-                        const cls = line.startsWith('+') && !line.startsWith('+++')
-                          ? 'text-emerald-300'
-                          : line.startsWith('-') && !line.startsWith('---')
-                          ? 'text-rose-300'
-                          : line.startsWith('@@')
-                          ? 'text-cyan-300'
-                          : 'text-slate-300'
-                        return (
-                          <div key={i} className={cls}>
-                            {line}
-                          </div>
-                        )
-                      })}
-                    </pre>
+                    <CodeDiffPanel
+                      original={code}
+                      suggested={result.improved_code}
+                      unifiedDiff={result.code_diff}
+                      viewMode={diffViewMode}
+                    />
                   )}
                   <pre className="p-3.5 rounded-xl cm-code-block border text-xs font-mono leading-relaxed overflow-x-auto">
                     <code>{result.improved_code}</code>
                   </pre>
                 </section>
+                )
               )}
+
+              {/* Response Feedback + Copy Response */}
+              <div className="rounded-xl bg-slate-900/60 border border-slate-800 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-slate-400">Was this response helpful?</span>
+                    <button
+                      type="button"
+                      disabled={feedbackSubmitting || feedbackSent !== null}
+                      onClick={() => sendResponseFeedback(true)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border cursor-pointer disabled:opacity-60 ${
+                        feedbackSent === true
+                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50'
+                          : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
+                      }`}
+                    >
+                      <ThumbsUp className="w-3 h-3" aria-hidden="true" /> Helpful
+                    </button>
+                    <button
+                      type="button"
+                      disabled={feedbackSubmitting || feedbackSent !== null}
+                      onClick={() => sendResponseFeedback(false)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border cursor-pointer disabled:opacity-60 ${
+                        feedbackSent === false
+                          ? 'bg-rose-500/20 text-rose-300 border-rose-400/50'
+                          : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
+                      }`}
+                    >
+                      <ThumbsDown className="w-3 h-3" aria-hidden="true" /> Not Helpful
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={copyFullResponse}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] cursor-pointer"
+                  >
+                    {copiedResponse ? <Check className="w-3 h-3 text-emerald-400" aria-hidden="true" /> : <Copy className="w-3 h-3" aria-hidden="true" />}
+                    {copiedResponse ? 'Copied Response' : 'Copy Response'}
+                  </button>
+                </div>
+                {feedbackSent === null && (
+                  <input
+                    type="text"
+                    value={feedbackComment}
+                    onChange={(e) => setFeedbackComment(e.target.value)}
+                    placeholder="Optional comment about this response..."
+                    maxLength={400}
+                    aria-label="Optional feedback comment"
+                    className="w-full bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-200 outline-none focus:border-indigo-400"
+                  />
+                )}
+              </div>
 
               {Array.isArray(result.learning_suggestions) && result.learning_suggestions.length > 0 && (
                 <section aria-label="Learning suggestions" className="rounded-xl bg-slate-900/70 border border-slate-800 p-3 space-y-1.5">

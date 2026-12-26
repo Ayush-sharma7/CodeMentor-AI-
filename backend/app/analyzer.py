@@ -132,6 +132,16 @@ class LoopDepthVisitor(ast.NodeVisitor):
     def visit_Call(self, node: ast.Call) -> None:
         if isinstance(node.func, ast.Name):
             fname = node.func.id
+            if fname in {"eval", "exec"}:
+                self.findings.append(
+                    {
+                        "line": node.lineno,
+                        "severity": "error",
+                        "category": "Unsafe Dynamic Execution",
+                        "message": f"Calling `{fname}()` executes arbitrary code and is a serious security vulnerability.",
+                        "fix": "Use safe parsing (e.g., `ast.literal_eval` or explicit conditionals) instead.",
+                    }
+                )
             if self.current_func and fname == self.current_func:
                 if self.current_func not in self.recursive_funcs:
                     self.recursive_funcs.append(self.current_func)
@@ -205,6 +215,20 @@ class LoopDepthVisitor(ast.NodeVisitor):
                     "fix": "Catch specific exceptions like `except ValueError:` or `except KeyError:`.",
                 }
             )
+        self.generic_visit(node)
+
+    def visit_Compare(self, node: ast.Compare) -> None:
+        for op, comp in zip(node.ops, node.comparators, strict=False):
+            if isinstance(op, (ast.Eq, ast.NotEq)) and isinstance(comp, ast.Constant) and comp.value is None:
+                self.findings.append(
+                    {
+                        "line": node.lineno,
+                        "severity": "info",
+                        "category": "None Comparison Style (PEP 8)",
+                        "message": "Use `is None` or `is not None` instead of `== None` / `!= None`.",
+                        "fix": "Replace `== None` with `is None` (or `!= None` with `is not None`).",
+                    }
+                )
         self.generic_visit(node)
 
 

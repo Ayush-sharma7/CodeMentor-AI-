@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
+from .extra_problems import EXTRA_DSA_PROBLEMS
+
 DSA_TOPICS: List[Dict[str, Any]] = [
     {"id": "Arrays", "name": "Arrays", "level": "Beginner", "prerequisites": [], "est_hours": 4, "summary": "Contiguous storage, prefix sums, two pointers, and in-place manipulation in Python lists."},
     {"id": "Strings", "name": "Strings", "level": "Beginner", "prerequisites": ["Arrays"], "est_hours": 3, "summary": "Immutability, slicing, character frequency maps, palindromes, and anagrams."},
@@ -631,3 +633,11 @@ DEMO_SNIPPETS: List[Dict[str, str]] = [
         "code": "def build_greeting(name, history=[]):\n    history.append(name)\n    msg = ''\n    for h in history:\n        msg += h + ', '\n    return msg\n\nprint(build_greeting('Aarav'))\nprint(build_greeting('Diya'))\n",
     },
 ]
+
+DSA_PROBLEMS.extend(EXTRA_DSA_PROBLEMS)
+
+for _p in DSA_PROBLEMS:
+    _p.setdefault("interview_relevance", "High" if _p["difficulty"] != "Easy" else "Medium")
+    _p.setdefault("input_format", "See problem description and examples.")
+    _p.setdefault("output_format", "Return the value matching the expected examples.")
+    _p.setdefault("edge_cases", [])

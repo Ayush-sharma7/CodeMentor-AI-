@@ -14,6 +14,7 @@ from app.ai_guards import detect_prompt_injection  # noqa: E402
 from app.config import KNOWLEDGE_BASE_DIR  # noqa: E402
 from app.rag import LocalRAGEngine  # noqa: E402
 from app.sandbox import execute_python  # noqa: E402
+from app.tracer import trace_python_code  # noqa: E402
 
 
 def main() -> None:
@@ -61,6 +62,60 @@ def main() -> None:
             results.append({"id": case["id"], "category": cat, "passed": detected, "ms": ms})
             continue
 
+        if cat == "code_tracer":
+            correct_total += 1
+            tr = trace_python_code(case["code"])
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            latencies.append(ms)
+            if case.get("expect_unsupported"):
+                passed = tr.get("supported") is False
+            else:
+                passed = tr.get("status") == "ok" and case["expected_output"] in tr.get("final_output", "")
+            if passed:
+                correct_hits += 1
+            results.append({"id": case["id"], "category": cat, "passed": passed, "ms": ms})
+            continue
+
+        if cat == "quiz_validation":
+            correct_total += 1
+            gen = ai.generate_quiz_with_meta(
+                topic=case["topic"],
+                difficulty=case["difficulty"],
+                count=case["count"],
+                question_type=case.get("question_type", "mixed"),
+            )
+            qs = gen.get("questions", [])
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            latencies.append(ms)
+            passed = len(qs) >= 1 and all(
+                isinstance(q.get("question"), str)
+                and isinstance(q.get("options"), list)
+                and len(q["options"]) == 4
+                and isinstance(q.get("answer_index"), int)
+                and 0 <= q["answer_index"] <= 3
+                for q in qs
+            )
+            if passed:
+                correct_hits += 1
+            results.append({"id": case["id"], "category": cat, "passed": passed, "ms": ms})
+            continue
+
+        if cat == "interview_eval":
+            correct_total += 1
+            ev = ai.evaluate_interview_answer(
+                topic=case["topic"],
+                difficulty=case["difficulty"],
+                question="Sample question",
+                user_answer=case["answer"],
+            )
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            latencies.append(ms)
+            passed = isinstance(ev.get("score"), int) and ev["score"] >= case["min_score"] and isinstance(ev.get("rubric"), dict)
+            if passed:
+                correct_hits += 1
+            results.append({"id": case["id"], "category": cat, "passed": passed, "ms": ms})
+            continue
+
         res = ai.run(
             mode=case["mode"],
             code=case.get("code", ""),
@@ -78,7 +133,8 @@ def main() -> None:
             passed = res["analysis"]["estimated_time_complexity"] == case["expected_complexity"]
         elif cat == "debugging":
             cats = {f["category"] for f in res["analysis"]["findings"]}
-            passed = case["expected_finding"] in cats and case["expected_fix_substring"] in (res.get("improved_code") or "")
+            fix_sub = case.get("expected_fix_substring", "")
+            passed = case["expected_finding"] in cats and (not fix_sub or fix_sub in (res.get("improved_code") or ""))
         elif cat == "code_generation":
             exec_total += 1
             code = res.get("improved_code") or ""

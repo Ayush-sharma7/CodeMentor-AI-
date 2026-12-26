@@ -53,9 +53,11 @@ from .config import (
 )
 from .db import LocalDatabase
 from .dsa_data import DEMO_SNIPPETS, DSA_TOPICS, QUIZ_BANK
+from .languages import is_execution_enabled, list_languages
 from .rag import LocalRAGEngine
 from .recommender import ProblemRecommender
 from .sandbox import execute_python, get_sandbox_info, run_test_cases
+from .tracer import trace_python_code
 
 app = FastAPI(
     title="CodeMentor AI API",
@@ -150,11 +152,41 @@ class QuizGenerateRequest(BaseModel):
     topic: str = Field("Mixed", max_length=60)
     difficulty: str = Field("Beginner", pattern="^(Beginner|Intermediate|Advanced)$")
     count: int = Field(5, ge=1, le=10)
+    question_type: str = Field("mixed", pattern="^(mixed|mcq|predict_output|find_bug|complexity|conceptual)$")
 
 
 class InterviewStartRequest(BaseModel):
     topic: str = Field("Arrays", max_length=60)
     difficulty: str = Field("Beginner", pattern="^(Beginner|Intermediate|Advanced)$")
+    interview_mode: str = Field("technical", pattern="^(technical|hr|mixed)$")
+
+
+class AIFeedbackRequest(BaseModel):
+    helpful: bool
+    mode: str = Field("explain", max_length=32)
+    provider: str = Field("demo", max_length=32)
+    history_id: str = Field("", max_length=80)
+    comment: str = Field("", max_length=1000)
+
+
+class RevisionReviewRequest(BaseModel):
+    topic: str = Field(..., min_length=1, max_length=80)
+    quality: int = Field(4, ge=0, le=5)
+    concept: str = Field("", max_length=120)
+
+
+class TraceRequest(BaseModel):
+    code: str = Field(..., max_length=10000)
+    language: str = Field("python", max_length=20)
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=120)
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(..., min_length=16, max_length=200)
+    new_password: str = Field(..., min_length=6, max_length=128)
 
 
 class InterviewEvaluateRequest(BaseModel):
@@ -205,6 +237,9 @@ class ProfileUpdateRequest(BaseModel):
     skill_level: Optional[str] = Field(None, pattern="^(Beginner|Intermediate|Advanced)$")
     goal: Optional[str] = Field(None, max_length=160)
     bio: Optional[str] = Field(None, max_length=500)
+    learning_goals: Optional[List[str]] = Field(None, max_length=8)
+    preferred_direction: Optional[str] = Field(None, max_length=80)
+    onboarding_completed: Optional[bool] = None
 
 
 class ChangePasswordRequest(BaseModel):
@@ -401,6 +436,9 @@ def update_profile(
             skill_level=req.skill_level,
             goal=req.goal,
             bio=req.bio,
+            learning_goals=req.learning_goals,
+            preferred_direction=req.preferred_direction,
+            onboarding_completed=req.onboarding_completed,
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -417,6 +455,74 @@ def signout(authorization: Optional[str] = Header(default=None)) -> Dict[str, An
             metrics.record_db_error()
             raise HTTPException(status_code=503, detail="Session revocation store temporarily unavailable.") from exc
     return {"status": "signed_out"}
+
+
+@app.post("/api/auth/signout-all")
+def signout_all(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    user_id = _require_user_id(authorization)
+    try:
+        invalidate_user_sessions(user_id)
+    except RevocationStoreError as exc:
+        metrics.record_db_error()
+        raise HTTPException(status_code=503, detail="Session revocation store temporarily unavailable.") from exc
+    metrics.record_audit("signout_all", user_id, "ok")
+    return {"status": "all_sessions_revoked"}
+
+
+@app.get("/api/auth/export")
+def export_account_data(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    user_id = _require_user_id(authorization)
+    return db.export_user_data(user_id)
+
+
+@app.post("/api/auth/forgot-password")
+def forgot_password(req: ForgotPasswordRequest) -> Dict[str, Any]:
+    """Generate a hashed single-use reset token when email infrastructure is configured.
+
+    Never enumerates whether an account exists and never exposes reset tokens in API responses/logs.
+    """
+    import hashlib as _hashlib
+    import os as _os
+    import secrets as _secrets
+
+    email_configured = bool(_os.getenv("SMTP_HOST", "").strip() or _os.getenv("RESEND_API_KEY", "").strip())
+    if not email_configured:
+        return {
+            "status": "not_configured",
+            "email_configured": False,
+            "message": "Password reset emails are not configured on this server yet. Contact the administrator or change your password while signed in.",
+        }
+    raw_token = _secrets.token_urlsafe(32)
+    token_hash = _hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    expires_at = int(_time.time()) + 3600
+    # Create only if email exists; response is identical either way to avoid account enumeration.
+    db.create_password_reset_token(req.email, token_hash, expires_at)
+    # Email provider dispatch hook would send raw_token out-of-band here without logging it.
+    return {
+        "status": "requested",
+        "email_configured": True,
+        "message": "If an account exists for that email, a password reset link will be sent shortly.",
+    }
+
+
+@app.post("/api/auth/reset-password")
+def reset_password(req: ResetPasswordRequest) -> Dict[str, Any]:
+    import hashlib as _hashlib
+
+    pwd_err = validate_password_policy(req.new_password)
+    if pwd_err:
+        raise HTTPException(status_code=400, detail=pwd_err)
+    token_hash = _hashlib.sha256(req.token.encode("utf-8")).hexdigest()
+    uid = db.consume_password_reset_token(token_hash, req.new_password)
+    if not uid:
+        raise HTTPException(status_code=400, detail="Invalid or expired password reset token.")
+    try:
+        invalidate_user_sessions(uid)
+    except RevocationStoreError as exc:
+        metrics.record_db_error()
+        raise HTTPException(status_code=503, detail="Password reset succeeded, but session invalidation store is temporarily unavailable.") from exc
+    metrics.record_audit("reset_password", uid, "ok")
+    return {"status": "password_reset"}
 
 
 @app.post("/api/auth/change-password")
@@ -582,6 +688,10 @@ def get_dashboard(authorization: Optional[str] = Header(default=None)) -> Dict[s
     summary["recommendation"] = rec
     summary["ai_history"] = db.get_ai_history(limit=8, user_id=user_id)
     summary["rag_documents"] = rag.list_documents()
+    summary["difficulty_stats"] = db.get_difficulty_stats(user_id=user_id)
+    revisions = db.get_revision_schedules(user_id=user_id)
+    summary["due_revisions"] = [r for r in revisions if r.get("is_due")][:6]
+    summary["revision_count_due"] = sum(1 for r in revisions if r.get("is_due"))
     return summary
 
 
@@ -975,6 +1085,83 @@ def list_topics(authorization: Optional[str] = Header(default=None)) -> Dict[str
     return {"topics": out}
 
 
+@app.get("/api/languages")
+def get_languages() -> Dict[str, Any]:
+    return {"languages": list_languages()}
+
+
+@app.post("/api/playground/trace")
+def trace_code(req: TraceRequest) -> Dict[str, Any]:
+    if req.language.lower() != "python":
+        return {
+            "status": "unsupported",
+            "supported": False,
+            "error": f"Step-by-step visual tracing currently supports Python only (requested: {req.language}).",
+            "steps": [],
+            "final_output": "",
+            "truncated": False,
+            "limitations": [],
+        }
+    return trace_python_code(req.code)
+
+
+@app.post("/api/assistant/feedback")
+def submit_ai_feedback(
+    req: AIFeedbackRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    user_id = _get_auth_user_id_or_none(authorization)
+    saved = db.record_ai_feedback(
+        user_id=user_id,
+        helpful=req.helpful,
+        mode=req.mode,
+        provider=req.provider,
+        history_id=req.history_id,
+        comment=req.comment,
+    )
+    return {"status": "recorded", "feedback": saved}
+
+
+@app.get("/api/revision")
+def list_revisions(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    user_id = _require_user_id(authorization)
+    items = db.get_revision_schedules(user_id=user_id)
+    return {"revisions": items, "due_count": sum(1 for i in items if i.get("is_due"))}
+
+
+@app.post("/api/revision/review")
+def review_revision(
+    req: RevisionReviewRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    user_id = _require_user_id(authorization)
+    updated = db.record_revision_outcome(
+        user_id=user_id,
+        topic=req.topic,
+        quality=req.quality,
+        concept=req.concept,
+    )
+    return {"status": "updated", "revision": updated}
+
+
+@app.get("/api/dsa/bookmarks")
+def list_bookmarks(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    user_id = _require_user_id(authorization)
+    return {"problem_ids": db.get_bookmarked_problem_ids(user_id=user_id)}
+
+
+@app.post("/api/dsa/problems/{problem_id}/bookmark")
+def toggle_bookmark(
+    problem_id: str,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    user_id = _require_user_id(authorization)
+    if not db.get_problem(problem_id):
+        raise HTTPException(status_code=404, detail="Problem not found.")
+    bookmarked = db.toggle_problem_bookmark(user_id=user_id, problem_id=problem_id)
+    return {"problem_id": problem_id, "bookmarked": bookmarked}
+
+
 @app.get("/api/dsa/problems")
 def list_problems(
     topic: Optional[str] = None,
@@ -983,9 +1170,13 @@ def list_problems(
 ) -> Dict[str, Any]:
     user_id = _get_auth_user_id_or_none(authorization)
     status_map = db.get_problem_status_map(user_id=user_id) if user_id else {}
+    bookmarks = set(db.get_bookmarked_problem_ids(user_id=user_id)) if user_id else set()
+    attempts_map = db.get_problem_attempts_map(user_id=user_id) if user_id else {}
     probs = db.list_problems(topic=topic, difficulty=difficulty)
     for p in probs:
         p["user_status"] = status_map.get(p["id"], "Todo")
+        p["is_bookmarked"] = p["id"] in bookmarks
+        p["attempts"] = attempts_map.get(p["id"], 0)
     return {"problems": probs}
 
 
@@ -1016,11 +1207,11 @@ def run_playground(
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     user_id = _get_auth_user_id_or_none(authorization)
-    if req.language.lower() != "python":
+    if not is_execution_enabled(req.language):
         return {
             "status": "Error",
             "stdout": "",
-            "stderr": f"Live sandbox execution currently supports Python. Use the AI Assistant to analyze, debug, or optimize {req.language} code.",
+            "stderr": f"Live sandbox execution currently supports Python. {req.language} is marked Coming Soon — no unsafe fallback is allowed.",
             "runtime_ms": 0.0,
             "sandbox_mode": "unsupported-language",
         }
@@ -1050,6 +1241,15 @@ def run_playground(
                 user_id=user_id,
             )
             res["persisted"] = True
+            try:
+                db.record_revision_outcome(
+                    user_id=user_id,
+                    topic=prob["topic"],
+                    quality=4 if res["status"] == "Passed" else 1,
+                    concept=prob["title"],
+                )
+            except Exception as exc:
+                _logging.getLogger("codementor.db").debug("Revision schedule update skipped: %s", exc)
         else:
             res["persisted"] = False
         return res
@@ -1082,13 +1282,24 @@ def generate_quiz(
     user_id = _get_auth_user_id_or_none(authorization)
     subject = _reserve_ai_quota_or_raise(request, user_id)
     _t0 = _time.perf_counter()
-    gen = ai_engine.generate_quiz_with_meta(topic=req.topic, difficulty=req.difficulty, count=req.count)
+    gen = ai_engine.generate_quiz_with_meta(
+        topic=req.topic,
+        difficulty=req.difficulty,
+        count=req.count,
+        question_type=req.question_type,
+    )
     raw_qs = gen["questions"]
     _tok = gen.get("usage", {}).get("total_tokens", 0)
     _add_ai_quota_tokens_safe(subject, _tok)
     metrics.record_ai(round((_time.perf_counter() - _t0) * 1000, 1), _tok, cache_hit=False)
     safe_qs = [
-        {"id": str(q["id"]), "topic": q["topic"], "question": q["question"], "options": q["options"]}
+        {
+            "id": str(q["id"]),
+            "topic": q["topic"],
+            "question_type": q.get("question_type", "mcq"),
+            "question": q["question"],
+            "options": q["options"],
+        }
         for q in raw_qs
     ]
     quiz_token = create_quiz_token(raw_qs)
@@ -1179,6 +1390,27 @@ def submit_quiz(
             for t_name, hits in topic_stats.items():
                 t_acc = (sum(hits) / len(hits)) * 100.0
                 db.update_topic_quiz_accuracy(t_name, t_acc, user_id=user_id)
+                try:
+                    db.record_revision_outcome(
+                        user_id=user_id,
+                        topic=t_name,
+                        quality=5 if t_acc >= 90 else (4 if t_acc >= 70 else (2 if t_acc >= 40 else 1)),
+                        concept=f"{t_name} Quiz",
+                    )
+                except Exception as exc:
+                    _logging.getLogger("codementor.db").debug("Quiz revision update skipped: %s", exc)
+        elif topics_seen:
+            only_topic = next(iter(topics_seen))
+            t_acc = (correct_count / max(1, len(issued_map))) * 100.0
+            try:
+                db.record_revision_outcome(
+                    user_id=user_id,
+                    topic=only_topic,
+                    quality=5 if t_acc >= 90 else (4 if t_acc >= 70 else (2 if t_acc >= 40 else 1)),
+                    concept=f"{only_topic} Quiz",
+                )
+            except Exception as exc:
+                _logging.getLogger("codementor.db").debug("Quiz revision update skipped: %s", exc)
     except Exception:
         metrics.record_db_error()
         try:
@@ -1203,7 +1435,10 @@ def start_interview(
     recent = db.get_interview_history(limit=10, user_id=user_id)
     exclude = [h.get("question", "") for h in recent if h.get("topic") == req.topic]
     picked = ai_engine.pick_interview_question(
-        topic=req.topic, difficulty=req.difficulty, exclude_questions=exclude
+        topic=req.topic,
+        difficulty=req.difficulty,
+        exclude_questions=exclude,
+        interview_mode=req.interview_mode,
     )
     _tok = picked.get("usage", {}).get("total_tokens", 0)
     _add_ai_quota_tokens_safe(subject, _tok)

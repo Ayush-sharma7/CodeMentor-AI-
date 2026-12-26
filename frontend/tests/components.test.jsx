@@ -23,6 +23,8 @@ import PlaygroundView from '../src/components/PlaygroundView.jsx'
 import QuizView from '../src/components/QuizView.jsx'
 import OnboardingModal from '../src/components/OnboardingModal.jsx'
 import LegalModal from '../src/components/LegalModal.jsx'
+import CodeTracerPanel from '../src/components/CodeTracerPanel.jsx'
+import CodeDiffPanel from '../src/components/CodeDiffPanel.jsx'
 import { ToastProvider, useToast } from '../src/components/ToastContext.jsx'
 import { api, consumeSSEStream, extractSSEEvents, formatHttpErrorMessage } from '../src/api.js'
 import {
@@ -401,7 +403,7 @@ describe('OnboardingModal and LegalModal accessibility', () => {
     const { rerender } = render(<OnboardingModal open={true} onClose={onClose} onQuickAction={vi.fn()} />)
     expect(screen.getByRole('dialog')).toHaveAttribute('aria-modal', 'true')
     fireEvent.click(screen.getByRole('button', { name: /^Next$/i }))
-    expect(screen.getByText(/Step 2 of 4/i)).toBeInTheDocument()
+    expect(screen.getByText(/Step 2 of 5/i)).toBeInTheDocument()
 
     rerender(<LegalModal open={true} onClose={onClose} />)
     expect(screen.getByRole('dialog')).toHaveAttribute('aria-modal', 'true')
@@ -532,6 +534,8 @@ describe('AssistantView (AI Workspace)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Run Mentor \(Debug\)/i }))
     await waitFor(() => expect(screen.getByText('Heuristic debug result.')).toBeInTheDocument())
     expect(screen.getByText(/Demo Mode \(Rule-Based\)/i)).toBeInTheDocument()
+    // Hint-first gate hides the suggested fix until the student explicitly reveals it
+    fireEvent.click(screen.getByRole('button', { name: /Reveal Suggested Fix/i }))
     expect(screen.getByText(/Heuristic suggestion \(unverified\)/i)).toBeInTheDocument()
     expect(screen.getByLabelText(/Unified diff/i)).toHaveTextContent('+left = mid + 1')
 
@@ -784,8 +788,8 @@ describe('AI unavailable badges', () => {
     expect(screen.getByText('Offline Socratic hint.')).toBeInTheDocument()
   })
 
-  it('shows AI unavailable badge in QuizView when fallback bank is used', async () => {
-    vi.spyOn(api, 'generateQuiz').mockResolvedValue({
+  it('shows AI unavailable badge in QuizView when fallback bank is used and does not auto-generate on option changes', async () => {
+    const genSpy = vi.spyOn(api, 'generateQuiz').mockResolvedValue({
       topic: 'Mixed',
       difficulty: 'Beginner',
       questions: [{ id: 'q1', topic: 'Arrays', question: 'What is len([1,2])?', options: ['1', '2', '3', '0'] }],
@@ -799,7 +803,55 @@ describe('AI unavailable badges', () => {
         <QuizView quizHistory={[]} onRefreshDashboard={vi.fn()} />
       </ToastProvider>
     )
+    // Changing options must NEVER auto-call generateQuiz
+    fireEvent.change(screen.getByLabelText(/Topic:/i), { target: { value: 'Arrays' } })
+    fireEvent.change(screen.getByLabelText(/Questions:/i), { target: { value: '8' } })
+    expect(genSpy).not.toHaveBeenCalled()
+
+    // Explicit click generates the quiz
+    fireEvent.click(screen.getAllByRole('button', { name: /^Generate Quiz$/i })[0])
     await waitFor(() => expect(screen.getByText(/AI unavailable/i)).toBeInTheDocument())
+    expect(genSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders CodeTracerPanel step navigation and CodeDiffPanel side-by-side mode', () => {
+    const trace = {
+      status: 'ok',
+      supported: true,
+      final_output: '12\n',
+      steps: [
+        { step: 1, line: 1, code: 'x = 2', event: 'assign', scope: '<module>', variables: [{ name: 'x', value: '2' }], changed: [{ name: 'x', old: '', new: '2', kind: 'added' }], stdout: '', note: 'Assigned x' },
+        { step: 2, line: 2, code: 'print(x)', event: 'output', scope: '<module>', variables: [{ name: 'x', value: '2' }], changed: [], stdout: '2\n', note: 'Printed 2' },
+      ],
+      limitations: ['Constrained AST tracer.'],
+    }
+    render(<CodeTracerPanel trace={trace} sourceCode={'x = 2\nprint(x)'} onRunTrace={vi.fn()} />)
+    expect(screen.getByText(/Step 1 \/ 2/i)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Next step/i }))
+    expect(screen.getByText(/Step 2 \/ 2/i)).toBeInTheDocument()
+
+    render(<CodeDiffPanel original={'a = 1'} suggested={'a = 2'} unifiedDiff={''} viewMode="side-by-side" />)
+    expect(screen.getByLabelText(/Side-by-side code comparison/i)).toBeInTheDocument()
+  })
+
+  it('supports personalized OnboardingModal goal selection and saving', async () => {
+    const onSavePreferences = vi.fn().mockResolvedValue(undefined)
+    render(
+      <OnboardingModal
+        open={true}
+        user={{ skill_level: 'Beginner', learning_goals: [] }}
+        onClose={vi.fn()}
+        onSavePreferences={onSavePreferences}
+        onQuickAction={vi.fn()}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Intermediate' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Skip tour' }))
+    await waitFor(() =>
+      expect(onSavePreferences).toHaveBeenCalledWith(
+        expect.objectContaining({ skill_level: 'Intermediate', onboarding_completed: true })
+      )
+    )
   })
 
   it('shows AI unavailable badge in InterviewView on start and evaluation fallback', async () => {
