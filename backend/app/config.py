@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
 from pathlib import Path
 from dotenv import load_dotenv
@@ -44,9 +46,21 @@ SANDBOX_DOCKER_IMAGE = os.getenv("SANDBOX_DOCKER_IMAGE", "codementor-sandbox:lat
 SANDBOX_MAX_CONCURRENCY = int(os.getenv("SANDBOX_MAX_CONCURRENCY", "4"))
 SANDBOX_QUEUE_TIMEOUT_SECONDS = float(os.getenv("SANDBOX_QUEUE_TIMEOUT_SECONDS", "2.0"))
 REQUIRE_ISOLATED_SANDBOX = os.getenv("REQUIRE_ISOLATED_SANDBOX", "false").strip().lower() == "true"
-REMOTE_SANDBOX_URL = os.getenv("REMOTE_SANDBOX_URL", "").strip()
-REMOTE_SANDBOX_HEALTH_URL = os.getenv("REMOTE_SANDBOX_HEALTH_URL", "").strip()
-REMOTE_SANDBOX_API_KEY = os.getenv("REMOTE_SANDBOX_API_KEY", "").strip()
+SANDBOX_INTERNAL_URL = os.getenv("SANDBOX_INTERNAL_URL", "").strip().rstrip("/")
+REMOTE_SANDBOX_URL = (
+    os.getenv("REMOTE_SANDBOX_URL", "").strip()
+    or (f"{SANDBOX_INTERNAL_URL}/run" if SANDBOX_INTERNAL_URL else "")
+)
+REMOTE_SANDBOX_HEALTH_URL = (
+    os.getenv("REMOTE_SANDBOX_HEALTH_URL", "").strip()
+    or (f"{SANDBOX_INTERNAL_URL}/health" if SANDBOX_INTERNAL_URL else "")
+)
+_RAW_REMOTE_SANDBOX_API_KEY = os.getenv("REMOTE_SANDBOX_API_KEY", "").strip()
+REMOTE_SANDBOX_API_KEY = _RAW_REMOTE_SANDBOX_API_KEY or (
+    hmac.new(AUTH_SECRET.encode("utf-8"), b"cm-sandbox-binding-v1", hashlib.sha256).hexdigest()
+    if (SANDBOX_INTERNAL_URL and len(AUTH_SECRET) >= MIN_AUTH_SECRET_LENGTH)
+    else ""
+)
 
 # Quotas & Cost Controls
 AI_DAILY_REQUEST_QUOTA = int(os.getenv("AI_DAILY_REQUEST_QUOTA", "100"))

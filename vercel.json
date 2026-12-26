@@ -12,7 +12,22 @@
     },
     "backend": {
       "root": "backend/",
-      "entrypoint": "app.main:app"
+      "entrypoint": "app.main:app",
+      "bindings": [
+        {
+          "type": "service",
+          "service": "sandbox_runner",
+          "format": "url",
+          "env": "SANDBOX_INTERNAL_URL"
+        }
+      ]
+    },
+    "sandbox_runner": {
+      "root": "sandbox_runner/",
+      "rewrites": [
+        { "source": "/health", "destination": "/api/health" },
+        { "source": "/run", "destination": "/api/run" }
+      ]
     }
   },
   "rewrites": [

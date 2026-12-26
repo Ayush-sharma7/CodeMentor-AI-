@@ -130,7 +130,7 @@ def check_remote_sandbox_health() -> Dict[str, Any]:
         headers["Authorization"] = f"Bearer {REMOTE_SANDBOX_API_KEY}"
 
     try:
-        resp = requests.get(_derive_remote_health_url(), headers=headers, timeout=2.5)
+        resp = requests.get(_derive_remote_health_url(), headers=headers, timeout=6.0)
         if resp.status_code in (401, 403):
             res = {"ts": now, "reachable": True, "verified": False, "reason": f"Remote sandbox rejected auth ({resp.status_code})."}
             _REMOTE_PROBE_CACHE.update(res)
@@ -386,7 +386,7 @@ def _run_remote(code: str, stdin_data: str = "") -> Dict[str, Any]:
             REMOTE_SANDBOX_URL,
             json={"language": "python", "code": code, "stdin": stdin_data[:MAX_STDIN_CHARS], "timeout": SANDBOX_TIMEOUT_SECONDS},
             headers=headers,
-            timeout=(3, SANDBOX_TIMEOUT_SECONDS + 4),
+            timeout=(5, max(25, SANDBOX_TIMEOUT_SECONDS + 20)),
             stream=True,
         )
         resp.raise_for_status()
