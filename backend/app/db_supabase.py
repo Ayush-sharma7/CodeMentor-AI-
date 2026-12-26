@@ -985,10 +985,20 @@ class SupabaseDatabase:
 
     def consume_password_reset_token(self, token_hash: str, new_password: str) -> str | None:
         now = int(datetime.now(timezone.utc).timestamp())
-        rows = self._req("GET", "password_reset_tokens", params={"token_hash": f"eq.{token_hash}", "limit": 1}) or []
-        if not rows or rows[0].get("used") or int(rows[0].get("expires_at", 0)) < now:
+        # Atomic single-use claim via conditional PostgREST PATCH (prevents TOCTOU race)
+        claimed = self._req(
+            "PATCH",
+            "password_reset_tokens",
+            params={
+                "token_hash": f"eq.{token_hash}",
+                "used": "eq.false",
+                "expires_at": f"gte.{now}",
+            },
+            json_body={"used": True},
+            prefer="return=representation",
+        ) or []
+        if len(claimed) != 1:
             return None
-        uid = str(rows[0]["user_id"])
-        self._req("PATCH", "password_reset_tokens", params={"token_hash": f"eq.{token_hash}"}, json_body={"used": True}, prefer="return=minimal")
+        uid = str(claimed[0]["user_id"])
         self._req("PATCH", "users", params={"id": f"eq.{uid}"}, json_body={"password_hash": hash_password(new_password)}, prefer="return=minimal")
         return uid

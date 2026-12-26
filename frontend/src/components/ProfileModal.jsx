@@ -282,6 +282,7 @@ export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
                 {exporting ? 'Exporting...' : 'Export My Data'}
               </button>
+              {user.id !== 'demo-student' && user.id !== '00000000-0000-0000-0000-000000000001' && (
               <button
                 type="button"
                 disabled={revokingAll}
@@ -303,6 +304,7 @@ export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut
                 <ShieldOff className="w-3.5 h-3.5" aria-hidden="true" />
                 {revokingAll ? 'Revoking...' : 'Log Out All Devices'}
               </button>
+              )}
               {user.id !== 'demo-student' &&
                 (confirmDelete ? (
                   <div className="flex items-center gap-2">

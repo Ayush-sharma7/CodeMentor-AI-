@@ -1,5 +1,5 @@
-const CACHE_NAME = 'codementor-static-v1'
-const STATIC_ASSETS = ['/', '/offline.html', '/favicon.svg', '/manifest.webmanifest']
+const CACHE_NAME = 'codementor-static-v2'
+const STATIC_ASSETS = ['/offline.html', '/favicon.svg', '/manifest.webmanifest']
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

@@ -107,8 +107,11 @@ def _persist_to_supabase_storage(filename: str, content: str) -> bool:
     """Optional persistent object storage upload when SUPABASE_STORAGE_BUCKET is configured."""
     if not (SUPABASE_CONFIGURED and SUPABASE_STORAGE_BUCKET):
         return False
+    safe_filename = Path(filename).name
+    if not safe_filename.endswith(".md") or ".." in safe_filename or "/" in filename or "\\" in filename:
+        return False
     try:
-        url = f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/{SUPABASE_STORAGE_BUCKET}/kb/{filename}"
+        url = f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/{SUPABASE_STORAGE_BUCKET}/kb/{safe_filename}"
         resp = requests.post(
             url,
             headers={
@@ -122,8 +125,39 @@ def _persist_to_supabase_storage(filename: str, content: str) -> bool:
         )
         return resp.status_code in (200, 201)
     except Exception as exc:
-        logger.warning("Supabase Storage KB upload failed for %s: %s", filename, exc)
+        logger.warning("Supabase Storage KB upload failed for %s: %s", safe_filename, exc)
         return False
+
+
+def _load_from_supabase_storage(dest_dir: Path) -> int:
+    """Download persisted .md documents from Supabase Storage so uploads survive cold starts."""
+    if not (SUPABASE_CONFIGURED and SUPABASE_STORAGE_BUCKET):
+        return 0
+    headers = {
+        "apikey": SUPABASE_SERVICE_ROLE_KEY,
+        "Authorization": f"Bearer {SUPABASE_SERVICE_ROLE_KEY}",
+        "Content-Type": "application/json",
+    }
+    loaded = 0
+    try:
+        list_url = f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/list/{SUPABASE_STORAGE_BUCKET}"
+        resp = requests.post(list_url, headers=headers, json={"prefix": "kb/", "limit": 100}, timeout=8)
+        if resp.status_code != 200:
+            return 0
+        items = resp.json() if isinstance(resp.json(), list) else []
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        for item in items:
+            name = Path(str(item.get("name") or "")).name
+            if not name.endswith(".md") or ".." in name:
+                continue
+            obj_url = f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/{SUPABASE_STORAGE_BUCKET}/kb/{name}"
+            obj_resp = requests.get(obj_url, headers=headers, timeout=8)
+            if obj_resp.status_code == 200 and obj_resp.text.strip():
+                (dest_dir / name).write_text(obj_resp.text, encoding="utf-8")
+                loaded += 1
+    except Exception as exc:
+        logger.warning("Supabase Storage KB sync skipped: %s", exc)
+    return loaded
 
 
 def _rrf_fuse(rank_lists: List[List[int]], k: int = 60) -> Dict[int, float]:
@@ -240,6 +274,7 @@ class LocalRAGEngine:
             self.writable_dir.mkdir(parents=True, exist_ok=True)
         except OSError:
             pass
+        _load_from_supabase_storage(self.writable_dir)
         chunks: List[Dict[str, Any]] = []
         global_hashes: set[str] = set()
         self.doc_hashes = {}
@@ -311,7 +346,8 @@ class LocalRAGEngine:
         seen_sources_titles: set[tuple[str, str]] = set()
         for i, _rrf in ordered:
             base_score = float(tfidf_scores[i])
-            if base_score < min_score and (sem_scores is None or float(sem_scores[i]) < 0.4):
+            bm25_val = float(bm25_scores[i])
+            if base_score < min_score and bm25_val < 1.8 and (sem_scores is None or float(sem_scores[i]) < 0.4):
                 continue
             chunk = self.chunks[i]
             dedup_key = (chunk["source"], chunk["title"])

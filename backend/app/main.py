@@ -460,6 +460,8 @@ def signout(authorization: Optional[str] = Header(default=None)) -> Dict[str, An
 @app.post("/api/auth/signout-all")
 def signout_all(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     user_id = _require_user_id(authorization)
+    if user_id == "demo-student" or user_id == "00000000-0000-0000-0000-000000000001":
+        raise HTTPException(status_code=403, detail="The shared demo account cannot revoke all sessions.")
     try:
         invalidate_user_sessions(user_id)
     except RevocationStoreError as exc:
@@ -475,9 +477,54 @@ def export_account_data(authorization: Optional[str] = Header(default=None)) -> 
     return db.export_user_data(user_id)
 
 
+def _send_reset_email(recipient: str, raw_token: str) -> bool:
+    """Send password reset link via configured Resend API or SMTP (never logs tokens)."""
+    import os as _os
+    import smtplib as _smtplib
+    from email.message import EmailMessage as _EmailMessage
+
+    import requests as _requests
+
+    app_base = (_os.getenv("PUBLIC_APP_URL") or FRONTEND_ORIGINS[0] if FRONTEND_ORIGINS else "").rstrip("/")
+    reset_url = f"{app_base}/reset-password?token={raw_token}" if app_base else raw_token
+    from_addr = _os.getenv("EMAIL_FROM", "CodeMentor AI <no-reply@codementor.ai>").strip()
+    resend_key = _os.getenv("RESEND_API_KEY", "").strip()
+    if resend_key:
+        resp = _requests.post(
+            "https://api.resend.com/emails",
+            headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"},
+            json={
+                "from": from_addr,
+                "to": [recipient],
+                "subject": "Reset your CodeMentor AI password",
+                "text": f"Use this single-use link (expires in 1 hour) to reset your password:\n\n{reset_url}\n\nIf you did not request this, ignore this email.",
+            },
+            timeout=10,
+        )
+        return resp.status_code in (200, 201, 202)
+
+    smtp_host = _os.getenv("SMTP_HOST", "").strip()
+    if smtp_host:
+        smtp_port = int(_os.getenv("SMTP_PORT", "587"))
+        smtp_user = _os.getenv("SMTP_USER", "").strip()
+        smtp_pass = _os.getenv("SMTP_PASSWORD", "").strip()
+        msg = _EmailMessage()
+        msg["Subject"] = "Reset your CodeMentor AI password"
+        msg["From"] = from_addr
+        msg["To"] = recipient
+        msg.set_content(f"Use this single-use link (expires in 1 hour) to reset your password:\n\n{reset_url}\n\nIf you did not request this, ignore this email.")
+        with _smtplib.SMTP(smtp_host, smtp_port, timeout=10) as server:
+            server.starttls()
+            if smtp_user and smtp_pass:
+                server.login(smtp_user, smtp_pass)
+            server.send_message(msg)
+        return True
+    return False
+
+
 @app.post("/api/auth/forgot-password")
 def forgot_password(req: ForgotPasswordRequest) -> Dict[str, Any]:
-    """Generate a hashed single-use reset token when email infrastructure is configured.
+    """Generate a hashed single-use reset token and dispatch email when configured.
 
     Never enumerates whether an account exists and never exposes reset tokens in API responses/logs.
     """
@@ -495,9 +542,15 @@ def forgot_password(req: ForgotPasswordRequest) -> Dict[str, Any]:
     raw_token = _secrets.token_urlsafe(32)
     token_hash = _hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
     expires_at = int(_time.time()) + 3600
-    # Create only if email exists; response is identical either way to avoid account enumeration.
-    db.create_password_reset_token(req.email, token_hash, expires_at)
-    # Email provider dispatch hook would send raw_token out-of-band here without logging it.
+    created = db.create_password_reset_token(req.email, token_hash, expires_at)
+    if created:
+        try:
+            sent = _send_reset_email(req.email.strip().lower(), raw_token)
+            if not sent:
+                raise RuntimeError("Email provider rejected dispatch.")
+        except Exception as exc:
+            _logging.getLogger("codementor.auth").error("Password reset email dispatch failed: %s", type(exc).__name__)
+            raise HTTPException(status_code=503, detail="Password reset email service is temporarily unavailable.") from exc
     return {
         "status": "requested",
         "email_configured": True,
@@ -647,7 +700,7 @@ def health_diagnostics(
         "db_healthy": db_healthy,
         "db_seed_ok": bool(seed_status.get("ok", True)),
         "db_seed_error": seed_status.get("error"),
-        "db_table_count": 13,
+        "db_table_count": 17,
         "missing_tables": last_health.get("missing_tables", []),
         "missing_rpcs": last_health.get("missing_rpcs", []),
         "supabase_configured": SUPABASE_CONFIGURED,
@@ -1432,8 +1485,13 @@ def start_interview(
     user_id = _require_user_id(authorization)
     subject = _reserve_ai_quota_or_raise(request, user_id)
     _t0 = _time.perf_counter()
-    recent = db.get_interview_history(limit=10, user_id=user_id)
-    exclude = [h.get("question", "") for h in recent if h.get("topic") == req.topic]
+    recent = db.get_interview_history(limit=12, user_id=user_id)
+    if req.interview_mode == "hr":
+        exclude = [h.get("question", "") for h in recent if h.get("topic") == "HR / Behavioral"]
+    elif req.interview_mode == "mixed":
+        exclude = [h.get("question", "") for h in recent if h.get("topic") in (req.topic, "HR / Behavioral")]
+    else:
+        exclude = [h.get("question", "") for h in recent if h.get("topic") == req.topic]
     picked = ai_engine.pick_interview_question(
         topic=req.topic,
         difficulty=req.difficulty,

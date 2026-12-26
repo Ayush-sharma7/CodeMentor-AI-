@@ -180,11 +180,38 @@ class _SafeASTTracer:
         self.stdout_len += len(clipped)
         return clipped
 
+    def _check_binop_safe(self, op: ast.operator, left: Any, right: Any) -> None:
+        if isinstance(op, ast.Mult):
+            if isinstance(left, (str, list, tuple)) and isinstance(right, int):
+                if right > 0 and len(left) * right > MAX_COLLECTION_LEN and isinstance(left, (list, tuple)):
+                    raise _TraceLimitError(f"Sequence multiplication exceeds tracer limit ({MAX_COLLECTION_LEN}).")
+                if right > 0 and len(left) * right > 500 and isinstance(left, str):
+                    raise _TraceLimitError("String multiplication exceeds tracer limit (500).")
+            elif isinstance(right, (str, list, tuple)) and isinstance(left, int):
+                if left > 0 and len(right) * left > MAX_COLLECTION_LEN and isinstance(right, (list, tuple)):
+                    raise _TraceLimitError(f"Sequence multiplication exceeds tracer limit ({MAX_COLLECTION_LEN}).")
+                if left > 0 and len(right) * left > 500 and isinstance(right, str):
+                    raise _TraceLimitError("String multiplication exceeds tracer limit (500).")
+        elif isinstance(op, ast.Pow):
+            if isinstance(left, int) and isinstance(right, int):
+                if abs(right) > 30 or (abs(left) > 1000 and right > 6) or (abs(left) > 10**6 and right > 2):
+                    raise _TraceLimitError("Exponentiation operands too large for visual tracer.")
+        elif isinstance(op, ast.LShift):
+            if isinstance(left, int) and isinstance(right, int) and (right < 0 or right > 30 or left.bit_length() + right > 128):
+                raise _TraceLimitError("Bit shift too large for visual tracer.")
+        elif isinstance(op, ast.Add):
+            if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)) and len(left) + len(right) > MAX_COLLECTION_LEN:
+                raise _TraceLimitError(f"Concatenated sequence exceeds tracer limit ({MAX_COLLECTION_LEN}).")
+            if isinstance(left, str) and isinstance(right, str) and len(left) + len(right) > 500:
+                raise _TraceLimitError("Concatenated string exceeds tracer limit (500).")
+
     def _check_size(self, obj: Any) -> None:
         if isinstance(obj, (list, tuple, set, dict)) and len(obj) > MAX_COLLECTION_LEN:
             raise _TraceLimitError(f"Collection exceeded max tracer size ({MAX_COLLECTION_LEN}).")
         if isinstance(obj, str) and len(obj) > 500:
             raise _TraceLimitError("String exceeded max tracer length (500).")
+        if isinstance(obj, int) and obj.bit_length() > 256:
+            raise _TraceLimitError("Integer exceeded max tracer precision (256 bits).")
 
     def _eval_builtin(self, name: str, args: List[Any], kwargs: Dict[str, Any]) -> Tuple[Any, str]:
         stdout_delta = ""
@@ -266,6 +293,8 @@ class _SafeASTTracer:
             if attr == "pop":
                 return obj.pop(*args)
             if attr == "extend":
+                if len(obj) + len(args[0]) > MAX_COLLECTION_LEN:
+                    raise _TraceLimitError(f"List extend exceeds tracer limit ({MAX_COLLECTION_LEN}).")
                 obj.extend(args[0])
                 self._check_size(obj)
                 return None
@@ -320,13 +349,23 @@ class _SafeASTTracer:
             if attr == "pop":
                 return obj.pop()
         if isinstance(obj, str):
+            if attr == "replace" and len(args) >= 2 and isinstance(args[0], str) and isinstance(args[1], str):
+                est = len(obj) + (obj.count(args[0]) * max(0, len(args[1]) - len(args[0]))) if args[0] else len(obj) + (len(obj) + 1) * len(args[1])
+                if est > 500:
+                    raise _TraceLimitError("String replace output exceeds tracer limit (500).")
+            if attr == "join" and args:
+                items = list(args[0])
+                if sum(len(str(x)) for x in items) + max(0, len(items) - 1) * len(obj) > 500:
+                    raise _TraceLimitError("String join output exceeds tracer limit (500).")
             safe_str_methods = {
                 "lower", "upper", "strip", "lstrip", "rstrip", "split", "join",
                 "replace", "startswith", "endswith", "isdigit", "isalpha",
                 "isalnum", "isspace", "islower", "isupper", "find", "count", "title", "capitalize",
             }
             if attr in safe_str_methods:
-                return getattr(obj, attr)(*args)
+                res = getattr(obj, attr)(*args)
+                self._check_size(res)
+                return res
         raise _UnsupportedSyntaxError(f"Method `.{attr}()` on `{type(obj).__name__}` is not supported in visual tracer.")
 
     def _eval_expr(self, node: ast.AST, env: Dict[str, Any], global_env: Dict[str, Any]) -> Tuple[Any, str]:
@@ -383,6 +422,7 @@ class _SafeASTTracer:
             op_fn = _BIN_OPS.get(type(node.op))
             if op_fn is None:
                 raise _UnsupportedSyntaxError(f"Binary operator `{type(node.op).__name__}` is not supported.")
+            self._check_binop_safe(node.op, left, right)
             val = op_fn(left, right)
             self._check_size(val)
             return val, d1 + d2
@@ -567,8 +607,6 @@ class _SafeASTTracer:
     def _exec_stmt(self, stmt: ast.stmt, env: Dict[str, Any], global_env: Dict[str, Any]) -> None:
         if isinstance(stmt, ast.FunctionDef):
             env[stmt.name] = _UserFunction(stmt, env)
-            if env is not global_env:
-                global_env[stmt.name] = env[stmt.name]
             self._record(stmt.lineno, "define", env, note=f"Defined function `{stmt.name}`")
             return
         if isinstance(stmt, ast.Assign):
@@ -588,6 +626,7 @@ class _SafeASTTracer:
             op_fn = _BIN_OPS.get(type(stmt.op))
             if op_fn is None:
                 raise _UnsupportedSyntaxError(f"Augmented op `{type(stmt.op).__name__}` is not supported.")
+            self._check_binop_safe(stmt.op, cur, rhs)
             new_val = op_fn(cur, rhs)
             self._check_size(new_val)
             self._assign_target(stmt.target, new_val, env, global_env)

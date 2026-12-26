@@ -825,13 +825,50 @@ describe('AI unavailable badges', () => {
       ],
       limitations: ['Constrained AST tracer.'],
     }
-    render(<CodeTracerPanel trace={trace} sourceCode={'x = 2\nprint(x)'} onRunTrace={vi.fn()} />)
+    render(<CodeTracerPanel trace={trace} sourceCode={'x = 2\nprint(x)'} isStale={true} onRunTrace={vi.fn()} />)
+    expect(screen.getByText(/Code changed since this trace/i)).toBeInTheDocument()
     expect(screen.getByText(/Step 1 \/ 2/i)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Next step/i }))
     expect(screen.getByText(/Step 2 \/ 2/i)).toBeInTheDocument()
 
     render(<CodeDiffPanel original={'a = 1'} suggested={'a = 2'} unifiedDiff={''} viewMode="side-by-side" />)
     expect(screen.getByLabelText(/Side-by-side code comparison/i)).toBeInTheDocument()
+  })
+
+  it('supports QuizView Retry Incorrect Only and Check Retry Answers grading', async () => {
+    vi.spyOn(api, 'generateQuiz').mockResolvedValue({
+      topic: 'Arrays',
+      difficulty: 'Beginner',
+      questions: [
+        { id: 'q1', topic: 'Arrays', question: 'Q1?', options: ['A', 'B', 'C', 'D'] },
+      ],
+      quiz_token: 'cmq2.fake.fake',
+      provider: 'demo',
+    })
+    vi.spyOn(api, 'submitQuiz').mockResolvedValue({
+      score: 0,
+      total_questions: 1,
+      accuracy: 0,
+      results: [
+        { id: 'q1', topic: 'Arrays', question: 'Q1?', selected_index: 0, correct_index: 1, is_correct: false, explanation: 'B is right.' },
+      ],
+    })
+    render(
+      <ToastProvider>
+        <QuizView quizHistory={[]} onRefreshDashboard={vi.fn()} />
+      </ToastProvider>
+    )
+    fireEvent.click(screen.getAllByRole('button', { name: /^Generate Quiz$/i })[0])
+    await waitFor(() => expect(screen.getByText('Q1?')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: /^A\./i }))
+    fireEvent.click(screen.getByRole('button', { name: /Submit Quiz/i }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /Retry Incorrect Only/i })).toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: /Retry Incorrect Only/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^B\./i }))
+    fireEvent.click(screen.getByRole('button', { name: /Check Retry Answers/i }))
+    await waitFor(() => expect(screen.getByText(/You scored 1 \/ 1 \(100%\)/i)).toBeInTheDocument())
+    expect(screen.getByText(/Practice review completed/i)).toBeInTheDocument()
   })
 
   it('supports personalized OnboardingModal goal selection and saving', async () => {

@@ -11,7 +11,7 @@ import {
   Terminal,
 } from 'lucide-react'
 
-export default function CodeTracerPanel({ trace, loading = false, error = '', sourceCode = '', onRunTrace }) {
+export default function CodeTracerPanel({ trace, loading = false, error = '', sourceCode = '', isStale = false, onRunTrace }) {
   const [stepIdx, setStepIdx] = useState(0)
   const [playing, setPlaying] = useState(false)
 
@@ -70,6 +70,12 @@ export default function CodeTracerPanel({ trace, loading = false, error = '', so
       {!trace && !loading && !error && (
         <p className="text-xs text-slate-400 leading-relaxed">
           Click <strong>Trace Execution</strong> to step line-by-line through variable assignments, loop iterations, function calls, and printed output using our safe constrained AST tracer (no imports or unsafe execution).
+        </p>
+      )}
+
+      {isStale && (
+        <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5">
+          Code changed since this trace — showing the previously traced snapshot. Click <strong>Re-Trace</strong> to update.
         </p>
       )}
 

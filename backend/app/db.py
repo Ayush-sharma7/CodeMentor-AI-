@@ -1496,14 +1496,31 @@ class LocalDatabase:
 
     def consume_password_reset_token(self, token_hash: str, new_password: str) -> str | None:
         now = int(datetime.now(timezone.utc).timestamp())
-        with self._connect() as conn:
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.execute(
+                "UPDATE password_reset_tokens SET used = 1 WHERE token_hash = ? AND used = 0 AND expires_at >= ?",
+                (token_hash, now),
+            )
+            if cur.rowcount != 1:
+                conn.execute("ROLLBACK")
+                return None
             row = conn.execute(
-                "SELECT user_id, expires_at, used FROM password_reset_tokens WHERE token_hash = ?",
+                "SELECT user_id FROM password_reset_tokens WHERE token_hash = ?",
                 (token_hash,),
             ).fetchone()
-            if not row or int(row["used"]) or int(row["expires_at"]) < now:
+            if not row:
+                conn.execute("ROLLBACK")
                 return None
             uid = str(row["user_id"])
-            conn.execute("UPDATE password_reset_tokens SET used = 1 WHERE token_hash = ?", (token_hash,))
             conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(new_password), uid))
+            conn.execute("COMMIT")
             return uid
+        except Exception:
+            with contextlib.suppress(Exception):
+                conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()

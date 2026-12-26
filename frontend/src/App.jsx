@@ -518,6 +518,7 @@ function AppShell() {
   )
 
   const currentNav = NAV_ITEMS.find((n) => n.id === tab) || NAV_ITEMS[0]
+  const currentGroupLabel = NAV_GROUPS.find((g) => g.items.some((i) => i.id === tab))?.label || 'Overview'
 
   const statusMeta =
     healthStatus === 'ok'
@@ -734,7 +735,11 @@ function AppShell() {
             >
               <Menu className="w-5 h-5" aria-hidden="true" />
             </button>
-            <h2 className="text-sm sm:text-base font-bold text-white leading-none truncate">{currentNav.label}</h2>
+            <nav aria-label="Breadcrumb" className="min-w-0 flex items-center gap-1.5">
+              <span className="hidden sm:inline text-xs text-slate-400">{currentGroupLabel}</span>
+              <span className="hidden sm:inline text-xs text-slate-600" aria-hidden="true">/</span>
+              <h2 className="text-sm sm:text-base font-bold text-white leading-none truncate">{currentNav.label}</h2>
+            </nav>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -826,6 +831,7 @@ function AppShell() {
                 error={dashboardError}
                 theme={theme}
                 onRetry={() => refreshDashboard({ checkHealth: true })}
+                onRefreshSilent={() => refreshDashboard({ silent: true })}
                 onNavigate={navigate}
                 onOpenProblem={openProblemInDsa}
                 onOpenAuth={openAuth}

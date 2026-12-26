@@ -65,6 +65,7 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
   const [viewMode, setViewMode] = useState('all') // 'all' | 'step'
   const [confirmEndOpen, setConfirmEndOpen] = useState(false)
   const [retryingWrong, setRetryingWrong] = useState(false)
+  const [retryKeyMap, setRetryKeyMap] = useState(null)
 
   const [result, setResult] = useState(null)
   const [loading, setLoading] = useState(false)
@@ -132,6 +133,7 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
     setCurrentIdx(0)
     setConfirmEndOpen(false)
     setRetryingWrong(false)
+    setRetryKeyMap(null)
     try {
       const res = await api.generateQuiz(
         { topic, difficulty, count, question_type: questionType },
@@ -194,18 +196,52 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
 
   const retryIncorrectOnly = () => {
     if (!result?.results) return
-    const wrongIds = new Set(result.results.filter((r) => !r.is_correct).map((r) => r.id))
+    const wrongResults = result.results.filter((r) => !r.is_correct)
+    const wrongIds = new Set(wrongResults.map((r) => r.id))
     const wrongQs = questions.filter((q) => wrongIds.has(q.id))
     if (wrongQs.length === 0) {
       toast.success('You got every question right!')
       return
     }
+    const keyMap = {}
+    for (const r of wrongResults) {
+      keyMap[r.id] = { correct_index: r.correct_index, explanation: r.explanation, topic: r.topic, question: r.question }
+    }
+    setRetryKeyMap(keyMap)
     setQuestions(wrongQs)
     setAnswers({})
     setResult(null)
     setCurrentIdx(0)
     setRetryingWrong(true)
     toast.info(`Practice review mode: retrying ${wrongQs.length} missed question(s).`)
+  }
+
+  const checkRetryAnswers = () => {
+    if (!retryKeyMap || questions.length === 0) return
+    const graded = questions.map((q) => {
+      const ref = retryKeyMap[q.id]
+      const sel = answers[q.id] ?? -1
+      const isCorrect = ref && sel === ref.correct_index
+      return {
+        id: q.id,
+        topic: q.topic,
+        question: q.question,
+        selected_index: sel,
+        correct_index: ref?.correct_index ?? 0,
+        is_correct: !!isCorrect,
+        explanation: ref?.explanation || '',
+      }
+    })
+    const score = graded.filter((g) => g.is_correct).length
+    setResult({
+      score,
+      total_questions: graded.length,
+      accuracy: Math.round((score / graded.length) * 100),
+      results: graded,
+      is_practice_review: true,
+    })
+    setRetryingWrong(false)
+    toast.success(`Review check: ${score}/${graded.length} correct!`)
   }
 
   const answeredCount = Object.keys(answers).length
@@ -415,7 +451,9 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
                     You scored {result.score} / {result.total_questions} ({result.accuracy}%)
                   </h3>
                   <p className="text-xs text-slate-300">
-                    Topic mastery &amp; spaced-repetition revision schedule updated from your result.
+                    {result.is_practice_review
+                      ? 'Practice review completed (does not overwrite your original graded attempt).'
+                      : 'Topic mastery & spaced-repetition revision schedule updated from your result.'}
                   </p>
                 </div>
               </div>
@@ -622,10 +660,20 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
               </div>
             )}
 
-            {retryingWrong && (
-              <p className="text-xs text-amber-300 text-center">
-                Practice review mode active — click <strong>Generate New Quiz</strong> for a new graded session.
-              </p>
+            {!result && questions.length > 0 && retryingWrong && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-amber-300">
+                  Practice review mode — answer missed questions and check your understanding.
+                </p>
+                <button
+                  type="button"
+                  onClick={checkRetryAnswers}
+                  disabled={answeredCount === 0}
+                  className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-semibold cursor-pointer"
+                >
+                  Check Retry Answers ({answeredCount}/{questions.length})
+                </button>
+              </div>
             )}
           </div>
         )}

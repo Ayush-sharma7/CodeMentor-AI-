@@ -186,7 +186,11 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
     }
   }
 
-  const weakTopicSet = new Set(topics.filter((t) => (t.mastery_score || 0) < 50).map((t) => t.name))
+  const weakTopicSet = new Set(
+    topics
+      .filter((t) => ((t.problems_attempted || 0) > 0 || (t.mastery_score || 0) > 0) && (t.mastery_score || 0) < 50)
+      .map((t) => t.name)
+  )
   const filteredProblems = problems.filter((p) => {
     if (statusFilter === 'Solved' && p.user_status !== 'Passed') return false
     if (statusFilter === 'Unsolved' && p.user_status === 'Passed') return false

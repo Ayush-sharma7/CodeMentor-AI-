@@ -33,6 +33,7 @@ function DashboardView({
   error = '',
   theme = 'dark',
   onRetry,
+  onRefreshSilent,
   onNavigate,
   onOpenProblem,
   onOpenAuth,
@@ -116,7 +117,8 @@ function DashboardView({
     try {
       await api.reviewRevision({ topic, quality: 5, concept: topic })
       toast.success(`Scheduled next spaced-repetition review for ${topic}.`)
-      onRetry?.()
+      if (onRefreshSilent) onRefreshSilent()
+      else onRetry?.()
     } catch (err) {
       toast.error(err?.message || 'Could not update revision schedule.')
     } finally {

@@ -25,15 +25,26 @@ _LIMITED_PATHS = (
     "/api/assistant",
     "/api/chat",
     "/api/playground/run",
+    "/api/playground/trace",
     "/api/quiz/generate",
     "/api/interview/",
     "/api/knowledge",
     "/api/metrics",
     "/api/snippets",
     "/api/feedback",
+    "/api/revision",
+    "/api/dsa/problems/",
+    "/api/auth/signout-all",
+    "/api/auth/export",
     "/api/reports/",
 )
-_AUTH_PATHS = ("/api/auth/signin", "/api/auth/signup", "/api/auth/change-password")
+_AUTH_PATHS = (
+    "/api/auth/signin",
+    "/api/auth/signup",
+    "/api/auth/change-password",
+    "/api/auth/forgot-password",
+    "/api/auth/reset-password",
+)
 
 _buckets: OrderedDict[str, Deque[float]] = OrderedDict()
 _last_prune_ts = 0.0

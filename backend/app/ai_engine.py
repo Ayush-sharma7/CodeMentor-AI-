@@ -1288,14 +1288,19 @@ class AIMentorEngine:
     ) -> Dict[str, Any]:
         """Evaluate an interview response with score, strengths, mistakes, and improvement tips."""
         ans_clean = (user_answer or "").strip()
+        default_sample = (
+            HR_INTERVIEW_BANK[0]["sample_solution"]
+            if topic == "HR / Behavioral"
+            else (INTERVIEW_BANK.get(topic) or INTERVIEW_BANK["Arrays"])[0]["sample_solution"]
+        )
         if not ans_clean:
             return {
                 "score": 0,
                 "verdict": "Incomplete",
                 "strengths": [],
                 "mistakes": ["No answer was submitted."],
-                "improvements": ["Write out your approach, data structure choice, and time/space complexity."],
-                "sample_solution": (INTERVIEW_BANK.get(topic) or INTERVIEW_BANK["Arrays"])[0]["sample_solution"],
+                "improvements": ["Write out your approach, situation/actions, or complexity clearly."],
+                "sample_solution": default_sample,
                 "provider": "demo",
                 "ai_unavailable": False,
                 "ai_error": None,
@@ -1307,8 +1312,8 @@ class AIMentorEngine:
                 "verdict": "Blocked",
                 "strengths": [],
                 "mistakes": ["Your answer contained instruction-override phrasing and could not be graded."],
-                "improvements": ["Explain only your technical approach, data structures, edge cases, and Big-O complexity."],
-                "sample_solution": (INTERVIEW_BANK.get(topic) or INTERVIEW_BANK["Arrays"])[0]["sample_solution"],
+                "improvements": ["Explain only your own answer to the interview question."],
+                "sample_solution": default_sample,
                 "provider": "security-guard",
                 "ai_unavailable": False,
                 "ai_error": None,

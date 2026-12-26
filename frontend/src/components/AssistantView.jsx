@@ -142,6 +142,7 @@ export default function AssistantView({
   const [hintFirst, setHintFirst] = useState(true)
   const [fixRevealed, setFixRevealed] = useState(false)
   const [traceData, setTraceData] = useState(null)
+  const [traceSourceCode, setTraceSourceCode] = useState('')
   const [traceLoading, setTraceLoading] = useState(false)
   const [traceError, setTraceError] = useState('')
   const [feedbackSent, setFeedbackSent] = useState(null) // true | false | null
@@ -188,6 +189,7 @@ export default function AssistantView({
     setFeedbackSent(null)
     setFeedbackComment('')
     setTraceData(null)
+    setTraceSourceCode('')
     setTraceError('')
     if (announce) toast.info('Started a new AI analysis session.')
   }, [toast])
@@ -594,6 +596,7 @@ export default function AssistantView({
       const res = await api.traceCode(targetCode, 'python')
       if (!mountedRef.current) return
       setTraceData(res)
+      setTraceSourceCode(targetCode)
       if (res?.supported === false) {
         toast.info('Some syntax in this snippet is outside visual tracer scope.')
       }
@@ -1559,7 +1562,8 @@ export default function AssistantView({
                   trace={traceData}
                   loading={traceLoading}
                   error={traceError}
-                  sourceCode={code}
+                  sourceCode={traceSourceCode || code}
+                  isStale={Boolean(traceData && traceSourceCode && traceSourceCode !== code)}
                   onRunTrace={runTrace}
                 />
               )}
