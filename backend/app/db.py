@@ -260,7 +260,7 @@ class LocalDatabase:
                 (
                     user_id,
                     "student@codementor.ai",
-                    "Aarav Sharma",
+                    "Newbie Coder:)",
                     hash_password("demo1234"),
                     "Intermediate",
                     "Master DSA & ace coding interviews",

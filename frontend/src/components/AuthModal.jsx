@@ -217,7 +217,7 @@ export default function AuthModal({ open, initialMode = 'signin', onClose, onSuc
                 onClick={demoSignIn}
                 className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-semibold transition cursor-pointer"
               >
-                Continue as Demo Student (Aarav Sharma)
+                Continue as Demo Student (Newbie Coder:))
               </button>
             </>
           )}

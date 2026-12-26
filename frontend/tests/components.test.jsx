@@ -34,7 +34,7 @@ describe('Frontend utilities', () => {
   })
 
   it('computes initials and formatted timers', () => {
-    expect(getInitials('Aarav Sharma')).toBe('AS')
+    expect(getInitials('Newbie Coder:)')).toBe('NC')
     expect(getInitials('')).toBe('CM')
     expect(formatTimer(75)).toBe('01:15')
   })
