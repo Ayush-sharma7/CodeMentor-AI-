@@ -88,7 +88,9 @@ async function parseErrorResponse(res, fallback) {
       detail = formatErrorDetail(data, '')
     } else {
       const text = await res.text()
-      if (text && text.length < 300 && !text.trim().startsWith('<')) {
+      if (/FUNCTION_INVOCATION_FAILED/i.test(text)) {
+        detail = 'Backend API failed to start (HTTP 500). Check required server environment variables and deployment logs.'
+      } else if (text && text.length < 300 && !text.trim().startsWith('<')) {
         detail = text.trim()
       }
     }

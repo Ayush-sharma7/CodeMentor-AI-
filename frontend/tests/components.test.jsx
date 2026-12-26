@@ -881,4 +881,36 @@ describe('AI unavailable badges', () => {
     await waitFor(() => expect(screen.getByText('Clean fallback summary.')).toBeInTheDocument())
     expect(screen.getByText('AI Unavailable (Demo Fallback)')).toBeInTheDocument()
   })
+
+  it('maps Vercel FUNCTION_INVOCATION_FAILED plain-text 500 to an actionable message', async () => {
+    const origFetch = globalThis.fetch
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response('A server error has occurred\n\nFUNCTION_INVOCATION_FAILED\n\nbom1::test-id', {
+        status: 500,
+        headers: { 'content-type': 'text/plain; charset=utf-8' },
+      })
+    )
+    try {
+      await expect(api.health()).rejects.toThrow(
+        'Backend API failed to start (HTTP 500). Check required server environment variables and deployment logs.'
+      )
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('shows a retryable offline banner on non-dashboard modules when API health fails', async () => {
+    vi.spyOn(api, 'health').mockRejectedValue(new Error('Backend API failed to start (HTTP 500).'))
+    vi.spyOn(api, 'dashboard').mockRejectedValue(new Error('Backend API failed to start (HTTP 500).'))
+    vi.spyOn(api, 'presets').mockResolvedValue({ presets: [] })
+    vi.spyOn(api, 'knowledge').mockResolvedValue({ documents: [] })
+    window.history.replaceState({}, '', '/assistant')
+    render(<App />)
+    await waitFor(() =>
+      expect(
+        screen.getByText(/Backend API is currently unreachable or failed to start/i)
+      ).toBeInTheDocument()
+    )
+    expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument()
+  })
 })

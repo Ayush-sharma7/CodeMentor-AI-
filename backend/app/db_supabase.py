@@ -288,7 +288,7 @@ class SupabaseDatabase:
         if goal is not None:
             patch["goal"] = goal.strip()[:160]
         if bio is not None:
-            patch["bio"] = bio.strip()[:300]
+            patch["bio"] = bio.strip()[:500]
         rows = self._req("PATCH", "users", params={"id": f"eq.{_to_uuid(user_id)}"}, json_body=patch) or []
         if not rows:
             raise ValueError("User not found.")

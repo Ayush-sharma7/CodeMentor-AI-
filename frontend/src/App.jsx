@@ -22,6 +22,8 @@ import {
   MessageSquarePlus,
   Compass,
   Shield,
+  AlertTriangle,
+  RotateCcw,
 } from 'lucide-react'
 import { api, authStorage } from './api.js'
 import { clearUserDrafts } from './draftStorage.js'
@@ -703,6 +705,25 @@ function AppShell() {
         </header>
 
         <main id="main-content" className="flex-1 p-3 sm:p-4 lg:p-6 max-w-[1440px] w-full mx-auto min-w-0">
+          {healthStatus === 'offline' && (tab !== 'dashboard' || !!dashboard) && (
+            <div
+              role="alert"
+              className="mb-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-200"
+            >
+              <span className="inline-flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-rose-300" aria-hidden="true" />
+                <span>Backend API is currently unreachable or failed to start. Check connection or retry.</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => refreshDashboard({ checkHealth: true })}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-100 font-medium cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                Retry
+              </button>
+            </div>
+          )}
           <ErrorBoundary key={tab}>
             <Suspense fallback={<DashboardSkeleton />}>
             {tab === 'dashboard' && (
