@@ -255,7 +255,7 @@ export default function SnippetsView({ onOpenInPlayground, onAskAI, onRefreshDas
               value={code}
               onChange={(e) => setCode(e.target.value)}
               placeholder="def solve(...):"
-              className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-xs font-mono text-emerald-200 outline-none focus:border-indigo-400"
+              className="w-full cm-code-block border border-slate-700 rounded-xl p-3 text-xs font-mono outline-none focus:border-indigo-400"
             />
           </div>
           <div>

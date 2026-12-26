@@ -350,6 +350,7 @@ function DashboardView({
                       fontSize: 12,
                       color: chartColors.tooltipText,
                     }}
+                    itemStyle={{ color: chartColors.tooltipText }}
                     labelStyle={{ color: chartColors.tooltipText, fontWeight: 600 }}
                   />
                   <Bar dataKey="submissions" name="Submissions" stackId="a" fill="#10b981" />

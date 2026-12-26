@@ -193,6 +193,7 @@ function AnalyticsView({ data, loading = false, error = '', theme = 'dark', onRe
                   <YAxis domain={[0, 100]} tick={{ fill: chartColors.axis, fontSize: 11 }} stroke={chartColors.grid} />
                   <Tooltip
                     contentStyle={tooltipStyle}
+                    itemStyle={{ color: chartColors.tooltipText }}
                     labelStyle={{ color: chartColors.tooltipText, fontWeight: 600 }}
                     labelFormatter={(_, payload) => payload?.[0]?.payload?.fullTopic || ''}
                   />
@@ -219,6 +220,7 @@ function AnalyticsView({ data, loading = false, error = '', theme = 'dark', onRe
                   <Radar name="Mastery" dataKey="score" stroke="#6366f1" fill="#6366f1" fillOpacity={0.32} />
                   <Tooltip
                     contentStyle={tooltipStyle}
+                    itemStyle={{ color: chartColors.tooltipText }}
                     labelStyle={{ color: chartColors.tooltipText, fontWeight: 600 }}
                     labelFormatter={(_, payload) => payload?.[0]?.payload?.fullTopic || ''}
                   />
@@ -254,6 +256,7 @@ function AnalyticsView({ data, loading = false, error = '', theme = 'dark', onRe
                 <YAxis domain={[0, 100]} tick={{ fill: chartColors.axis, fontSize: 11 }} stroke={chartColors.grid} />
                 <Tooltip
                   contentStyle={tooltipStyle}
+                  itemStyle={{ color: chartColors.tooltipText }}
                   labelStyle={{ color: chartColors.tooltipText, fontWeight: 600 }}
                   labelFormatter={(_, payload) => payload?.[0]?.payload?.label || ''}
                   formatter={(value) => [`${value}%`, 'Accuracy']}

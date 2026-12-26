@@ -58,9 +58,11 @@ export function useModalAccessibility(open, onClose, initialFocusRef = null) {
       if (e.key === 'Tab') {
         const root = containerRef.current
         if (!root) return
-        const focusable = Array.from(root.querySelectorAll(FOCUSABLE_SELECTOR)).filter(
-          (el) => el.offsetParent !== null || el === document.activeElement
-        )
+        const focusable = Array.from(root.querySelectorAll(FOCUSABLE_SELECTOR)).filter((el) => {
+          if (el.hidden || el.getAttribute('aria-hidden') === 'true' || el.closest('[hidden]')) return false
+          const style = window.getComputedStyle(el)
+          return style.display !== 'none' && style.visibility !== 'hidden'
+        })
         if (focusable.length === 0) {
           e.preventDefault()
           return

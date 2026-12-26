@@ -28,7 +28,9 @@ import {
   formatTimer,
   getChartTheme,
   getInitials,
+  isValidDashboardPayload,
   parseModuleFromLocation,
+  parseProblemFromLocation,
   validatePasswordClient,
 } from '../src/utils.js'
 
@@ -57,11 +59,17 @@ describe('Frontend utilities', () => {
     expect(validatePasswordClient('StrongPass123!')).toBe('')
   })
 
-  it('parses module routes and falls back to dashboard for invalid paths', () => {
+  it('parses module routes, problem params, and falls back to dashboard for invalid paths', () => {
     expect(parseModuleFromLocation({ pathname: '/playground', hash: '' })).toBe('playground')
     expect(parseModuleFromLocation({ pathname: '/', hash: '#/quiz' })).toBe('quiz')
     expect(parseModuleFromLocation({ pathname: '/nonexistent-route', hash: '' })).toBe('dashboard')
     expect(parseModuleFromLocation({ pathname: '/', hash: '' })).toBe('dashboard')
+    expect(parseProblemFromLocation({ pathname: '/playground', search: '?problem=two-sum', hash: '' })).toBe('two-sum')
+    expect(parseProblemFromLocation({ pathname: '/', search: '', hash: '#/dsa?problem=valid-parens' })).toBe('valid-parens')
+    expect(isValidDashboardPayload({ user: {}, stats: {} })).toBe(true)
+    expect(isValidDashboardPayload({ foo: 'bar' })).toBe(false)
+    expect(isValidDashboardPayload([])).toBe(false)
+    expect(isValidDashboardPayload(null)).toBe(false)
   })
 
   it('returns distinct theme-aware chart palettes for dark and light modes', () => {
@@ -188,18 +196,32 @@ describe('App routing, independent dashboard/health loading, and theme switching
     expect(dashSpy).toHaveBeenCalledTimes(2)
   })
 
-  it('updates URL on navigation, handles browser history, and toggles theme', async () => {
+  it('updates URL on navigation, handles invalid routes, browser history, Quick Jump, and theme toggle', async () => {
+    window.history.replaceState({}, '', '/bad-unknown-route')
     vi.spyOn(api, 'health').mockResolvedValue({ status: 'ok', ai_provider: 'demo', db_provider: 'sqlite', rag_documents: 1, rag_chunks: 1 })
     vi.spyOn(api, 'dashboard').mockResolvedValue(sampleDashboard)
     vi.spyOn(api, 'presets').mockResolvedValue({ presets: [] })
     vi.spyOn(api, 'knowledge').mockResolvedValue({ documents: [] })
+    vi.spyOn(api, 'problems').mockResolvedValue({ problems: [] })
 
     render(<App />)
+    await waitFor(() => expect(window.location.pathname).toBe('/'))
     await waitFor(() => expect(screen.getByText(/Welcome back, Guest Learner/i)).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'AI Workspace' }))
     await waitFor(() => expect(window.location.pathname).toBe('/assistant'))
-    expect(screen.getByTestId('monaco-editor')).toBeInTheDocument()
+    expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-theme', 'vs-dark')
+
+    // Theme toggle switches html class and Monaco theme
+    fireEvent.click(screen.getByRole('button', { name: /Switch to light mode/i }))
+    expect(document.documentElement.classList.contains('light')).toBe(true)
+    expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-theme', 'light')
+
+    // Quick Jump updates URL
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    await waitFor(() => expect(screen.getByRole('dialog', { name: /Quick jump/i })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('option', { name: /Playground/i }))
+    await waitFor(() => expect(window.location.pathname).toBe('/playground'))
 
     // Browser Back returns to Dashboard
     await act(async () => {
@@ -207,16 +229,62 @@ describe('App routing, independent dashboard/health loading, and theme switching
       window.dispatchEvent(new PopStateEvent('popstate'))
     })
     await waitFor(() => expect(screen.getByText(/Welcome back, Guest Learner/i)).toBeInTheDocument())
+  })
 
-    // Theme toggle switches html class
-    expect(document.documentElement.classList.contains('dark')).toBe(true)
-    fireEvent.click(screen.getByRole('button', { name: /Switch to light mode/i }))
-    expect(document.documentElement.classList.contains('light')).toBe(true)
+  it('handles both endpoints failing and malformed dashboard payloads cleanly', async () => {
+    vi.spyOn(api, 'health').mockRejectedValue(new Error('Health offline'))
+    const dashSpy = vi
+      .spyOn(api, 'dashboard')
+      .mockResolvedValueOnce({ unexpected: true })
+      .mockResolvedValueOnce(sampleDashboard)
+
+    render(<App />)
+    await waitFor(() => expect(screen.getByText(/Unable to load dashboard/i)).toBeInTheDocument())
+    expect(screen.getByText('API Offline')).toBeInTheDocument()
+    expect(screen.getByText(/unexpected dashboard response/i)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /^Retry$/i }))
+    await waitFor(() => expect(screen.getByText(/Welcome back, Guest Learner/i)).toBeInTheDocument())
+    expect(dashSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps API Online status accurate when dashboard fails but health succeeds', async () => {
+    vi.spyOn(api, 'health').mockResolvedValue({ status: 'ok', ai_provider: 'demo', db_provider: 'sqlite', rag_documents: 1, rag_chunks: 1 })
+    vi.spyOn(api, 'dashboard').mockRejectedValue(new Error('Dashboard query error'))
+    render(<App />)
+    await waitFor(() => expect(screen.getByText(/Dashboard query error/i)).toBeInTheDocument())
+    expect(screen.getByText('API Online')).toBeInTheDocument()
+  })
+
+  it('preserves existing dashboard data when a subsequent silent refresh fails', async () => {
+    vi.spyOn(api, 'health').mockResolvedValue({ status: 'ok', ai_provider: 'demo', db_provider: 'sqlite', rag_documents: 1, rag_chunks: 1 })
+    vi.spyOn(api, 'dashboard')
+      .mockResolvedValueOnce(sampleDashboard)
+      .mockRejectedValueOnce(new Error('Temporary refresh failure'))
+    vi.spyOn(api, 'snippets', 'get').mockReturnValue({
+      list: vi.fn().mockResolvedValue({ snippets: [] }),
+      create: vi.fn().mockResolvedValue({ snippet: { id: 's1' } }),
+      toggleFavorite: vi.fn(),
+      remove: vi.fn(),
+    })
+    vi.spyOn(api, 'problems').mockResolvedValue({ problems: [] })
+
+    render(<App />)
+    await waitFor(() => expect(screen.getByText(/Welcome back, Guest Learner/i)).toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Playground' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /Save code to snippets/i })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: /Save code to snippets/i }))
+    await waitFor(() => expect(screen.getByText(/Temporary refresh failure/i)).toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dashboard' }))
+    await waitFor(() => expect(screen.getByText(/Welcome back, Guest Learner/i)).toBeInTheDocument())
+    expect(screen.getByText(/Showing last loaded dashboard data/i)).toBeInTheDocument()
   })
 })
 
 describe('AuthModal accessibility', () => {
-  it('exposes dialog semantics, switches modes, and closes on Escape', () => {
+  it('exposes dialog semantics, validates weak passwords, and closes on Escape', () => {
     const onClose = vi.fn()
     render(
       <ToastProvider>
@@ -228,7 +296,12 @@ describe('AuthModal accessibility', () => {
     expect(screen.getByText(/Sign in to CodeMentor AI/i)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: 'Create Account' }))
     expect(screen.getByText(/Create your account/i)).toBeInTheDocument()
-    expect(screen.getByLabelText('Full Name')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Full Name'), { target: { value: 'Ada Lovelace' } })
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'ada@example.com' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'weakpassword' } })
+    fireEvent.submit(screen.getByLabelText('Email').closest('form'))
+    expect(screen.getByRole('alert')).toHaveTextContent(/uppercase letter/i)
+
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(onClose).toHaveBeenCalledTimes(1)
   })
@@ -333,6 +406,70 @@ describe('AssistantView (AI Workspace)', () => {
     expect(fileInput).toHaveAttribute('type', 'file')
     expect(fileInput).toHaveAttribute('accept', '.md,.txt,text/markdown,text/plain')
   })
+
+  it('validates and uploads a .md file for admins into the RAG knowledge base', async () => {
+    vi.spyOn(api, 'presets').mockResolvedValue({ presets: [] })
+    vi.spyOn(api, 'knowledge').mockResolvedValue({ documents: [{ name: 'arrays.md', chunks: 3 }] })
+    const addKbSpy = vi.spyOn(api, 'addKnowledge').mockResolvedValue({
+      source: 'graphs_notes.md',
+      total_chunks: 12,
+      documents: [
+        { name: 'arrays.md', chunks: 3 },
+        { name: 'graphs_notes.md', chunks: 4 },
+      ],
+    })
+
+    render(
+      <ToastProvider>
+        <AssistantView isAdmin={true} onOpenInPlayground={vi.fn()} onRefreshDashboard={vi.fn()} />
+      </ToastProvider>
+    )
+    fireEvent.click(screen.getByRole('button', { name: /RAG/i }))
+    await waitFor(() => expect(document.getElementById('rag-file-input')).toBeInTheDocument())
+    const fileInput = document.getElementById('rag-file-input')
+
+    const badFile = new File(['hello'], 'notes.pdf', { type: 'application/pdf' })
+    fireEvent.change(fileInput, { target: { files: [badFile] } })
+    await waitFor(() => expect(screen.getByText(/Only \.md and \.txt files are supported/i)).toBeInTheDocument())
+    expect(addKbSpy).not.toHaveBeenCalled()
+
+    const goodFile = new File(['# Graphs\nUse BFS for shortest path in unweighted graphs.'], 'graphs_notes.md', {
+      type: 'text/markdown',
+    })
+    if (typeof goodFile.text !== 'function') {
+      goodFile.text = async () => '# Graphs\nUse BFS for shortest path in unweighted graphs.'
+    }
+    fireEvent.change(fileInput, { target: { files: [goodFile] } })
+    await waitFor(() => expect(screen.getByText(/Loaded "graphs_notes\.md"/i)).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: /Index into RAG/i }))
+    await waitFor(() => expect(addKbSpy).toHaveBeenCalledWith('graphs_notes.md', expect.stringContaining('# Graphs')))
+    await waitFor(() => expect(screen.getAllByText(/Indexed "graphs_notes\.md"/i).length).toBeGreaterThanOrEqual(1))
+  })
+
+  it('prevents duplicate AI requests while an analysis is already running', async () => {
+    vi.spyOn(api, 'presets').mockResolvedValue({ presets: [] })
+    vi.spyOn(api, 'knowledge').mockResolvedValue({ documents: [] })
+    let resolveRun
+    const streamSpy = vi.spyOn(api, 'assistantStream').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveRun = resolve
+        })
+    )
+    render(
+      <ToastProvider>
+        <AssistantView isAdmin={false} onOpenInPlayground={vi.fn()} onRefreshDashboard={vi.fn()} />
+      </ToastProvider>
+    )
+    const runBtn = screen.getByRole('button', { name: /Run Mentor \(Debug\)/i })
+    fireEvent.click(runBtn)
+    fireEvent.click(runBtn)
+    expect(streamSpy).toHaveBeenCalledTimes(1)
+    act(() => {
+      resolveRun({ mode: 'debug', level: 'beginner', provider: 'demo', summary: 'Done once.', hints: [] })
+    })
+    await waitFor(() => expect(screen.getByText('Done once.')).toBeInTheDocument())
+  })
 })
 
 describe('DsaLearningView', () => {
@@ -387,6 +524,61 @@ describe('PlaygroundView', () => {
     await waitFor(() => expect(screen.getByText(/Two Sum/)).toBeInTheDocument())
     fireEvent.change(screen.getByLabelText(/Select DSA problem/i), { target: { value: 'two-sum' } })
     await waitFor(() => expect(screen.getByText('Problem fetch failed')).toBeInTheDocument())
+  })
+
+  it('ignores stale problem responses and preserves per-problem edits & sandbox draft', async () => {
+    vi.spyOn(api, 'problems').mockResolvedValue({
+      problems: [
+        { id: 'prob-a', title: 'Problem A', topic: 'Arrays', difficulty: 'Easy' },
+        { id: 'prob-b', title: 'Problem B', topic: 'Strings', difficulty: 'Easy' },
+      ],
+    })
+    let resolveA
+    let resolveB
+    vi.spyOn(api, 'problem').mockImplementation((id) => {
+      if (id === 'prob-a') return new Promise((resolve) => { resolveA = resolve })
+      return new Promise((resolve) => { resolveB = resolve })
+    })
+    render(
+      <ToastProvider>
+        <PlaygroundView health={{ sandbox_isolated: false, sandbox_mode: 'local-restricted' }} onAskAI={vi.fn()} />
+      </ToastProvider>
+    )
+    await waitFor(() => expect(screen.getByText(/Problem A/)).toBeInTheDocument())
+
+    fireEvent.change(screen.getByTestId('monaco-editor'), { target: { value: 'print("sandbox draft")' } })
+
+    fireEvent.change(screen.getByLabelText(/Select DSA problem/i), { target: { value: 'prob-a' } })
+    fireEvent.change(screen.getByLabelText(/Select DSA problem/i), { target: { value: 'prob-b' } })
+
+    act(() => {
+      resolveB({ problem: { id: 'prob-b', title: 'Problem B', topic: 'Strings', description: 'Desc B', starter_code: 'def solve(): return "B"' } })
+    })
+    await waitFor(() => expect(screen.getByTestId('monaco-editor')).toHaveValue('def solve(): return "B"'))
+
+    act(() => {
+      resolveA({ problem: { id: 'prob-a', title: 'Problem A', topic: 'Arrays', description: 'Desc A', starter_code: 'def solve(): return "A"' } })
+    })
+    expect(screen.getByTestId('monaco-editor')).toHaveValue('def solve(): return "B"')
+
+    fireEvent.change(screen.getByLabelText(/Select DSA problem/i), { target: { value: '' } })
+    await waitFor(() => expect(screen.getByTestId('monaco-editor')).toHaveValue('print("sandbox draft")'))
+  })
+
+  it('shows visible error toast when problem list fails or clipboard copy fails', async () => {
+    vi.spyOn(api, 'problems').mockRejectedValue(new Error('Problem bank unavailable'))
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: vi.fn().mockRejectedValue(new Error('Permission denied')) },
+      configurable: true,
+    })
+    render(
+      <ToastProvider>
+        <PlaygroundView health={{ sandbox_isolated: false, sandbox_mode: 'local-restricted' }} onAskAI={vi.fn()} />
+      </ToastProvider>
+    )
+    await waitFor(() => expect(screen.getByText('Problem bank unavailable')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: /Copy code to clipboard/i }))
+    await waitFor(() => expect(screen.getByText(/Could not copy to clipboard/i)).toBeInTheDocument())
   })
 })
 

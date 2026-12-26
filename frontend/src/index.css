@@ -139,14 +139,27 @@ html.light .bg-slate-900\/90,
 html.light .bg-slate-900\/80,
 html.light .bg-slate-900\/70,
 html.light .bg-slate-900\/60,
-html.light .bg-slate-900\/50 {
+html.light .bg-slate-900\/50,
+html.light .bg-slate-900\/40 {
   background-color: var(--cm-surface-elevated);
 }
 
 html.light .bg-slate-800,
+html.light .bg-slate-800\/80,
 html.light .bg-slate-800\/70,
 html.light .bg-slate-800\/40 {
   background-color: #e2e8f0;
+}
+
+html.light .hover\:bg-slate-900:hover,
+html.light .hover\:bg-slate-800\/70:hover,
+html.light .hover\:bg-slate-800\/40:hover {
+  background-color: #e2e8f0;
+}
+
+html.light .hover\:bg-slate-800:hover,
+html.light .hover\:bg-slate-700:hover {
+  background-color: #cbd5e1;
 }
 
 html.light .border-slate-800,
@@ -154,6 +167,7 @@ html.light .border-slate-800\/80,
 html.light .border-slate-700,
 html.light .border-slate-700\/80,
 html.light .border-slate-700\/70,
+html.light .border-slate-600,
 html.light .divide-slate-800\/80 > :not([hidden]) ~ :not([hidden]) {
   border-color: var(--cm-border);
 }
@@ -172,14 +186,21 @@ html.light .text-slate-400 {
   color: var(--cm-text-muted);
 }
 
-html.light .text-slate-500 {
+html.light .text-slate-500,
+html.light .text-slate-600 {
   color: #475569;
+}
+
+html.light .hover\:text-white:hover,
+html.light .hover\:text-slate-100:hover,
+html.light .hover\:text-slate-200:hover,
+html.light .hover\:text-slate-300:hover {
+  color: #0f172a;
 }
 
 /* Preserve crisp light text on saturated accent buttons & brand tiles */
 html.light .bg-indigo-500.text-white,
 html.light .bg-indigo-600.text-white,
-html.light .bg-emerald-500.text-slate-950,
 html.light .bg-rose-600.text-white,
 html.light .bg-gradient-to-br.text-white {
   color: #ffffff;
@@ -235,6 +256,7 @@ html.light .cm-toast-info {
 }
 
 /* Keep code blocks high-contrast dark in both themes */
+.cm-code-block,
 pre.cm-code-block,
 html.light pre.bg-slate-950 {
   background-color: var(--cm-code-bg);

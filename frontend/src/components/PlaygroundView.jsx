@@ -37,6 +37,7 @@ export default function PlaygroundView({
   health,
   onAskAI,
   onRefreshDashboard,
+  onProblemChange,
 }) {
   const toast = useToast()
   const [problems, setProblems] = useState([])
@@ -67,6 +68,13 @@ export default function PlaygroundView({
   const runInFlightRef = useRef(false)
   const mountedRef = useRef(true)
   const handleRunRef = useRef(null)
+  const draftsRef = useRef(new Map())
+  const selectedProblemIdRef = useRef(selectedProblemId)
+  const initializedPropRef = useRef('')
+
+  useEffect(() => {
+    selectedProblemIdRef.current = selectedProblemId
+  }, [selectedProblemId])
 
   const fetchProblems = useCallback(async () => {
     setLoadingProblems(true)
@@ -94,17 +102,29 @@ export default function PlaygroundView({
     }
   }, [fetchProblems])
 
-  const loadProblem = useCallback(async (pid) => {
+  const loadProblem = useCallback(async (pid, { syncUrl = false } = {}) => {
+    selectedProblemIdRef.current = pid
+
     const reqId = ++problemReqRef.current
     problemAbortRef.current?.abort()
 
     setSelectedProblemId(pid)
+    initializedPropRef.current = pid
     setOutput(null)
     setProblemError('')
+    if (syncUrl) onProblemChange?.(pid)
 
     if (!pid) {
       setActiveProblemDetail(null)
       setLoadingProblem(false)
+      const savedSandbox = draftsRef.current.get('__sandbox__')
+      setCode(typeof savedSandbox === 'string' ? savedSandbox : (() => {
+        try {
+          return localStorage.getItem('cm_playground_draft') || DEFAULT_PLAYGROUND
+        } catch {
+          return DEFAULT_PLAYGROUND
+        }
+      })())
       return
     }
 
@@ -117,7 +137,8 @@ export default function PlaygroundView({
       if (!mountedRef.current || reqId !== problemReqRef.current) return
       if (res?.problem) {
         setActiveProblemDetail(res.problem)
-        setCode(res.problem.starter_code || '')
+        const existingDraft = draftsRef.current.get(pid)
+        setCode(typeof existingDraft === 'string' ? existingDraft : res.problem.starter_code || '')
         setProblemError('')
       } else {
         setActiveProblemDetail(null)
@@ -132,11 +153,14 @@ export default function PlaygroundView({
         setLoadingProblem(false)
       }
     }
-  }, [])
+  }, [onProblemChange])
 
   useEffect(() => {
-    if (initialProblemId) {
+    if (initialProblemId && initialProblemId !== initializedPropRef.current) {
+      initializedPropRef.current = initialProblemId
       loadProblem(initialProblemId)
+    } else if (!initialProblemId) {
+      initializedPropRef.current = ''
     }
   }, [initialProblemId, loadProblem])
 
@@ -144,6 +168,7 @@ export default function PlaygroundView({
     if (initialCode && !initialProblemId) {
       problemReqRef.current += 1
       problemAbortRef.current?.abort()
+      draftsRef.current.set('__sandbox__', initialCode)
       setSelectedProblemId('')
       setActiveProblemDetail(null)
       setProblemError('')
@@ -216,11 +241,14 @@ export default function PlaygroundView({
   }
 
   const resetCode = () => {
+    const key = selectedProblemId || '__sandbox__'
     if (activeProblem?.starter_code) {
+      draftsRef.current.set(key, activeProblem.starter_code)
       setCode(activeProblem.starter_code)
       setOutput(null)
       toast.info(`Reset code to "${activeProblem.title}" starter template.`)
     } else {
+      draftsRef.current.set(key, DEFAULT_PLAYGROUND)
       setCode(DEFAULT_PLAYGROUND)
       setOutput(null)
       toast.info('Reset editor to default Python snippet.')
@@ -307,7 +335,7 @@ export default function PlaygroundView({
             id="playground-problem-select"
             value={selectedProblemId}
             disabled={loadingProblems}
-            onChange={(e) => loadProblem(e.target.value)}
+            onChange={(e) => loadProblem(e.target.value, { syncUrl: true })}
             className="w-full sm:w-auto max-w-full bg-slate-900 border border-slate-700 text-xs text-slate-100 rounded-xl px-3 py-2 outline-none focus:border-indigo-400 disabled:opacity-60"
           >
             <option value="">
@@ -402,6 +430,7 @@ export default function PlaygroundView({
             type="button"
             disabled={!code}
             onClick={() => {
+              draftsRef.current.set(selectedProblemIdRef.current || '__sandbox__', '')
               setCode('')
               setOutput(null)
             }}
@@ -528,7 +557,11 @@ export default function PlaygroundView({
             language="python"
             theme={theme === 'light' ? 'light' : 'vs-dark'}
             value={code}
-            onChange={(v) => setCode(v || '')}
+            onChange={(v) => {
+              const next = v || ''
+              draftsRef.current.set(selectedProblemIdRef.current || '__sandbox__', next)
+              setCode(next)
+            }}
             onMount={handleEditorMount}
             options={{
               fontSize: 14,

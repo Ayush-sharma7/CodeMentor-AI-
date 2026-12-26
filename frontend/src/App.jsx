@@ -22,7 +22,12 @@ import {
   MessageSquarePlus,
 } from 'lucide-react'
 import { api, authStorage } from './api.js'
-import { moduleToPath, parseModuleFromLocation } from './utils.js'
+import {
+  isValidDashboardPayload,
+  moduleToPath,
+  parseModuleFromLocation,
+  parseProblemFromLocation,
+} from './utils.js'
 import DashboardView from './components/DashboardView.jsx'
 import AssistantView from './components/AssistantView.jsx'
 import DsaLearningView from './components/DsaLearningView.jsx'
@@ -86,8 +91,18 @@ function AppShell() {
   const [assistantMode, setAssistantMode] = useState('debug')
   const [assistantError, setAssistantError] = useState('')
   const [playgroundCode, setPlaygroundCode] = useState('')
-  const [playgroundProblemId, setPlaygroundProblemId] = useState('')
-  const [dsaProblemId, setDsaProblemId] = useState('')
+  const [playgroundProblemId, setPlaygroundProblemId] = useState(() => {
+    if (typeof window === 'undefined') return ''
+    return parseModuleFromLocation(window.location) === 'playground'
+      ? parseProblemFromLocation(window.location)
+      : ''
+  })
+  const [dsaProblemId, setDsaProblemId] = useState(() => {
+    if (typeof window === 'undefined') return ''
+    return parseModuleFromLocation(window.location) === 'dsa'
+      ? parseProblemFromLocation(window.location)
+      : ''
+  })
   const [dsaTopic, setDsaTopic] = useState('All')
   const [quizTopic, setQuizTopic] = useState('Mixed')
 
@@ -101,15 +116,16 @@ function AppShell() {
     dashboardRef.current = dashboard
   }, [dashboard])
 
-  const navigate = useCallback((nextTab, { replace = false } = {}) => {
+  const navigate = useCallback((nextTab, { replace = false, problem = '' } = {}) => {
     const valid = NAV_ITEMS.some((n) => n.id === nextTab) ? nextTab : 'dashboard'
     setTab(valid)
     setSidebarOpen(false)
     if (typeof window !== 'undefined' && window.history) {
-      const targetPath = moduleToPath(valid)
-      if (window.location.pathname !== targetPath || window.location.hash) {
+      const targetUrl = moduleToPath(valid, problem ? { problem } : {})
+      const currentUrl = `${window.location.pathname}${window.location.search}`
+      if (currentUrl !== targetUrl || window.location.hash) {
         const fn = replace ? 'replaceState' : 'pushState'
-        window.history[fn]({ tab: valid }, '', targetPath)
+        window.history[fn]({ tab: valid, problem: problem || '' }, '', targetUrl)
       }
     }
   }, [])
@@ -118,12 +134,20 @@ function AppShell() {
   useEffect(() => {
     if (typeof window === 'undefined') return undefined
     const initial = parseModuleFromLocation(window.location)
-    const canonical = moduleToPath(initial)
-    if (window.location.pathname !== canonical || window.location.hash) {
-      window.history.replaceState({ tab: initial }, '', canonical)
+    const initialProblem =
+      initial === 'dsa' || initial === 'playground' ? parseProblemFromLocation(window.location) : ''
+    const canonicalUrl = moduleToPath(initial, initialProblem ? { problem: initialProblem } : {})
+    const currentUrl = `${window.location.pathname}${window.location.search}`
+    if (currentUrl !== canonicalUrl || window.location.hash) {
+      window.history.replaceState({ tab: initial, problem: initialProblem }, '', canonicalUrl)
     }
     const onPopState = () => {
-      setTab(parseModuleFromLocation(window.location))
+      const nextTab = parseModuleFromLocation(window.location)
+      const nextProblem =
+        nextTab === 'dsa' || nextTab === 'playground' ? parseProblemFromLocation(window.location) : ''
+      setTab(nextTab)
+      if (nextTab === 'dsa') setDsaProblemId(nextProblem)
+      if (nextTab === 'playground') setPlaygroundProblemId(nextProblem)
       setSidebarOpen(false)
     }
     window.addEventListener('popstate', onPopState)
@@ -179,40 +203,29 @@ function AppShell() {
   }, [])
 
   const refreshDashboard = useCallback(
-    async ({ silent = false } = {}) => {
+    async ({ silent = false, checkHealth = false } = {}) => {
       const reqId = ++dashboardReqRef.current
       if (!silent || !dashboardRef.current) {
         setDashboardLoading(true)
       }
 
-      const [healthResult, dashboardResult] = await Promise.allSettled([
-        api.health(),
-        api.dashboard(),
-      ])
-
-      if (reqId !== dashboardReqRef.current) return
-
-      // Handle health independently so a health failure never breaks dashboard data
-      if (healthResult.status === 'fulfilled') {
-        const h = healthResult.value
-        setHealth(h)
-        if (h?.status === 'ok') setHealthStatus('ok')
-        else if (h?.status === 'degraded') setHealthStatus('degraded')
-        else setHealthStatus('offline')
-      } else {
-        setHealth({ status: 'offline' })
-        setHealthStatus('offline')
+      // Fire health check independently so it never delays or blocks dashboard rendering
+      if (checkHealth) {
+        void refreshHealth()
       }
 
-      // Handle dashboard independently and never wipe valid existing data on failure
-      if (dashboardResult.status === 'fulfilled') {
-        const d = dashboardResult.value
-        if (d && typeof d === 'object') {
+      try {
+        const d = await api.dashboard()
+        if (reqId !== dashboardReqRef.current) return
+
+        if (isValidDashboardPayload(d)) {
           setDashboard(d)
           setDashboardError('')
-          if (authStorage.getToken() && d?.user?.id && d.user.id !== 'demo-student' && d.user.id !== 'guest') {
+          if (!authStorage.getToken()) {
+            setAuthUser(null)
+          } else if (d.user.id && d.user.id !== 'demo-student' && d.user.id !== 'guest') {
             setAuthUser((prev) => ({ ...(prev || {}), ...d.user }))
-          } else if (authStorage.getToken() && d?.user?.id === 'demo-student') {
+          } else if (d.user.id === 'demo-student') {
             setAuthUser((prev) => (prev ? { ...prev, ...d.user } : prev))
           }
         } else {
@@ -220,21 +233,27 @@ function AppShell() {
           setDashboardError(msg)
           if (dashboardRef.current && silent) toast.warning(msg)
         }
-      } else {
-        const msg = dashboardResult.reason?.message || 'Could not load dashboard data. Please retry.'
+      } catch (err) {
+        if (reqId !== dashboardReqRef.current) return
+        const msg = err?.message || 'Could not load dashboard data. Please retry.'
         setDashboardError(msg)
         if (dashboardRef.current) {
           toast.warning(`Could not refresh dashboard: ${msg}`)
         }
+      } finally {
+        if (reqId === dashboardReqRef.current) {
+          setDashboardLoading(false)
+        }
       }
-
-      setDashboardLoading(false)
     },
-    [toast]
+    [refreshHealth, toast]
   )
 
   useEffect(() => {
     let active = true
+    // Load backend health independently on mount
+    void refreshHealth()
+
     const token = authStorage.getToken()
     if (token) {
       api.auth
@@ -251,15 +270,15 @@ function AppShell() {
           }
         })
         .finally(() => {
-          if (active) refreshDashboard()
+          if (active) void refreshDashboard()
         })
     } else {
-      refreshDashboard()
+      void refreshDashboard()
     }
     return () => {
       active = false
     }
-  }, [refreshDashboard])
+  }, [refreshDashboard, refreshHealth])
 
   const openAuth = useCallback((mode = 'signin') => {
     setAuthModalMode(mode)
@@ -306,7 +325,7 @@ function AppShell() {
   const openProblemInDsa = useCallback(
     (problemId) => {
       setDsaProblemId(problemId)
-      navigate('dsa')
+      navigate('dsa', { problem: problemId })
     },
     [navigate]
   )
@@ -315,7 +334,7 @@ function AppShell() {
     (problemId) => {
       setPlaygroundProblemId(problemId)
       setPlaygroundCode('')
-      navigate('playground')
+      navigate('playground', { problem: problemId })
     },
     [navigate]
   )
@@ -616,7 +635,7 @@ function AppShell() {
                 loading={dashboardLoading}
                 error={dashboardError}
                 theme={theme}
-                onRetry={() => refreshDashboard()}
+                onRetry={() => refreshDashboard({ checkHealth: true })}
                 onNavigate={navigate}
                 onOpenProblem={openProblemInDsa}
                 onOpenAuth={openAuth}
@@ -649,6 +668,10 @@ function AppShell() {
                 health={health}
                 onAskAI={askAI}
                 onRefreshDashboard={() => refreshDashboard({ silent: true })}
+                onProblemChange={(pid) => {
+                  setPlaygroundProblemId(pid)
+                  navigate('playground', { replace: true, problem: pid })
+                }}
               />
             )}
             {tab === 'quiz' && (
@@ -689,7 +712,7 @@ function AppShell() {
                 loading={dashboardLoading}
                 error={dashboardError}
                 theme={theme}
-                onRetry={() => refreshDashboard()}
+                onRetry={() => refreshDashboard({ checkHealth: true })}
                 onOpenProblem={openProblemInDsa}
               />
             )}

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { X, Sparkles, Loader2, Mail, Lock, User, Eye, EyeOff } from 'lucide-react'
 import { api, authStorage } from '../api.js'
+import { validatePasswordClient } from '../utils.js'
 import { useModalAccessibility } from '../hooks/useModalAccessibility.js'
 import { useToast } from './ToastContext.jsx'
 
@@ -30,6 +31,13 @@ export default function AuthModal({ open, initialMode = 'signin', onClose, onSuc
     e.preventDefault()
     if (loading) return
     setError('')
+    if (mode === 'signup') {
+      const pwdErr = validatePasswordClient(password)
+      if (pwdErr) {
+        setError(pwdErr)
+        return
+      }
+    }
     setLoading(true)
     try {
       const res =

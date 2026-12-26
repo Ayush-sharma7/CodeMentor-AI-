@@ -66,13 +66,50 @@ export const MODULE_IDS = [
 ]
 
 export function parseModuleFromLocation(loc = window.location) {
-  const rawHash = (loc?.hash || '').replace(/^#\/?/, '').trim().toLowerCase()
+  const rawHash = (loc?.hash || '').replace(/^#\/?/, '').trim().toLowerCase().split('?')[0]
   if (rawHash && MODULE_IDS.includes(rawHash)) return rawHash
   const rawPath = (loc?.pathname || '/').replace(/^\/+|\/+$/g, '').split('/')[0].toLowerCase()
   if (!rawPath) return 'dashboard'
   return MODULE_IDS.includes(rawPath) ? rawPath : 'dashboard'
 }
 
-export function moduleToPath(moduleId) {
-  return moduleId === 'dashboard' ? '/' : `/${moduleId}`
+export function parseProblemFromLocation(loc = window.location) {
+  try {
+    const search = loc?.search || ''
+    if (search) {
+      const p = new URLSearchParams(search).get('problem')
+      if (p) return p.trim()
+    }
+    const hash = loc?.hash || ''
+    const qIdx = hash.indexOf('?')
+    if (qIdx >= 0) {
+      const p = new URLSearchParams(hash.slice(qIdx + 1)).get('problem')
+      if (p) return p.trim()
+    }
+  } catch {
+    // ignore malformed query string
+  }
+  return ''
+}
+
+export function moduleToPath(moduleId, params = {}) {
+  const base = moduleId === 'dashboard' ? '/' : `/${moduleId}`
+  const search = new URLSearchParams()
+  if (params?.problem) search.set('problem', String(params.problem))
+  const qs = search.toString()
+  return qs ? `${base}?${qs}` : base
+}
+
+export function isValidDashboardPayload(payload) {
+  return Boolean(
+    payload &&
+      typeof payload === 'object' &&
+      !Array.isArray(payload) &&
+      payload.user &&
+      typeof payload.user === 'object' &&
+      !Array.isArray(payload.user) &&
+      payload.stats &&
+      typeof payload.stats === 'object' &&
+      !Array.isArray(payload.stats)
+  )
 }
