@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Search,
   BookOpen,
@@ -9,8 +9,11 @@ import {
   Layers,
   CheckCircle2,
   Clock,
+  Loader2,
+  AlertTriangle,
 } from 'lucide-react'
 import { api } from '../api.js'
+import { useToast } from './ToastContext.jsx'
 
 const diffColors = {
   Easy: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
@@ -19,30 +22,103 @@ const diffColors = {
 }
 
 export default function DsaLearningView({ initialProblemId, initialTopic = 'All', onSolveInPlayground, onAskAI }) {
+  const toast = useToast()
   const [topics, setTopics] = useState([])
   const [selectedTopic, setSelectedTopic] = useState(initialTopic || 'All')
   const [selectedDifficulty, setSelectedDifficulty] = useState('All')
   const [problems, setProblems] = useState([])
   const [detail, setDetail] = useState(null)
+  const [loadingDetail, setLoadingDetail] = useState(false)
+  const [detailError, setDetailError] = useState('')
   const [searchQuery, setSearchQuery] = useState('')
+  const [searching, setSearching] = useState(false)
   const [searchResults, setSearchResults] = useState(null)
   const [showSolution, setShowSolution] = useState(false)
   const [loadingList, setLoadingList] = useState(true)
   const [loadError, setLoadError] = useState('')
 
-  useEffect(() => {
-    Promise.all([api.topics(), api.problems(initialTopic || 'All', 'All')])
-      .then(([tRes, pRes]) => {
-        setTopics(tRes.topics || [])
-        setProblems(pRes.problems || [])
-      })
-      .catch((err) => setLoadError(err?.message || 'Could not load DSA problems.'))
-      .finally(() => setLoadingList(false))
-  }, [])
+  const listReqRef = useRef(0)
+  const detailReqRef = useRef(0)
+  const mountedRef = useRef(true)
 
   useEffect(() => {
-    if (initialTopic && initialTopic !== selectedTopic) {
-      filterTopic(initialTopic, selectedDifficulty)
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const fetchProblems = useCallback(async (topicName, diff) => {
+    const reqId = ++listReqRef.current
+    setLoadingList(true)
+    setLoadError('')
+    try {
+      const r = await api.problems(topicName, diff)
+      if (!mountedRef.current || reqId !== listReqRef.current) return
+      setProblems(Array.isArray(r?.problems) ? r.problems : [])
+    } catch (err) {
+      if (!mountedRef.current || reqId !== listReqRef.current) return
+      setLoadError(err?.message || 'Could not load DSA problems.')
+    } finally {
+      if (mountedRef.current && reqId === listReqRef.current) {
+        setLoadingList(false)
+      }
+    }
+  }, [])
+
+  const filterTopic = useCallback(
+    async (topicName, diff = selectedDifficulty) => {
+      setSelectedTopic(topicName)
+      setSelectedDifficulty(diff)
+      setSearchResults(null)
+      await fetchProblems(topicName, diff)
+    },
+    [fetchProblems, selectedDifficulty]
+  )
+
+  const openProblem = useCallback(async (id) => {
+    const reqId = ++detailReqRef.current
+    setShowSolution(false)
+    setDetailError('')
+    setLoadingDetail(true)
+    try {
+      const res = await api.problem(id)
+      if (!mountedRef.current || reqId !== detailReqRef.current) return
+      setDetail(res)
+    } catch (err) {
+      if (!mountedRef.current || reqId !== detailReqRef.current) return
+      const msg = err?.message || 'Could not load problem details.'
+      setDetailError(msg)
+      toast.error(msg)
+    } finally {
+      if (mountedRef.current && reqId === detailReqRef.current) {
+        setLoadingDetail(false)
+      }
+    }
+  }, [toast])
+
+  useEffect(() => {
+    const startTopic = initialTopic || 'All'
+    setSelectedTopic(startTopic)
+    let active = true
+    Promise.allSettled([api.topics(), api.problems(startTopic, 'All')])
+      .then(([tRes, pRes]) => {
+        if (!active) return
+        if (tRes.status === 'fulfilled') {
+          setTopics(Array.isArray(tRes.value?.topics) ? tRes.value.topics : [])
+        }
+        if (pRes.status === 'fulfilled') {
+          setProblems(Array.isArray(pRes.value?.problems) ? pRes.value.problems : [])
+          setLoadError('')
+        } else {
+          setLoadError(pRes.reason?.message || 'Could not load DSA problems.')
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingList(false)
+      })
+    return () => {
+      active = false
     }
   }, [initialTopic])
 
@@ -50,21 +126,7 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
     if (initialProblemId) {
       openProblem(initialProblemId)
     }
-  }, [initialProblemId])
-
-  const filterTopic = async (topicName, diff = selectedDifficulty) => {
-    setSelectedTopic(topicName)
-    setSelectedDifficulty(diff)
-    setSearchResults(null)
-    const r = await api.problems(topicName, diff)
-    setProblems(r.problems || [])
-  }
-
-  const openProblem = async (id) => {
-    setShowSolution(false)
-    const res = await api.problem(id)
-    setDetail(res)
-  }
+  }, [initialProblemId, openProblem])
 
   const handleSemanticSearch = async (e) => {
     e.preventDefault()
@@ -72,8 +134,19 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
       setSearchResults(null)
       return
     }
-    const res = await api.searchProblems(searchQuery)
-    setSearchResults(res.results || [])
+    setSearching(true)
+    try {
+      const res = await api.searchProblems(searchQuery.trim())
+      if (mountedRef.current) {
+        setSearchResults(Array.isArray(res?.results) ? res.results : [])
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        toast.error(err?.message || 'Semantic search failed.')
+      }
+    } finally {
+      if (mountedRef.current) setSearching(false)
+    }
   }
 
   return (
@@ -82,31 +155,38 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
       <div className="glass-card rounded-2xl p-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-3">
           <div className="flex items-center gap-2">
-            <Layers className="w-4 h-4 text-indigo-300" />
+            <Layers className="w-4 h-4 text-indigo-300 shrink-0" aria-hidden="true" />
             <h3 className="text-sm font-semibold text-white">DSA Learning Roadmap (11 Python Topics)</h3>
           </div>
 
           <form onSubmit={handleSemanticSearch} className="flex gap-2 w-full md:w-80">
-            <div className="relative flex-1">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+              <label htmlFor="dsa-semantic-search" className="sr-only">
+                Semantic search problems
+              </label>
               <input
+                id="dsa-semantic-search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Semantic search (e.g., shortest path, pair sum)"
+                placeholder="Semantic search (e.g., shortest path)"
                 className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-8 pr-3 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-400"
               />
             </div>
             <button
               type="submit"
-              className="px-3 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-xs font-medium text-white cursor-pointer"
+              disabled={searching}
+              className="px-3 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 disabled:opacity-60 text-xs font-medium text-white cursor-pointer shrink-0"
             >
-              Find
+              {searching ? '...' : 'Find'}
             </button>
           </form>
         </div>
 
-        <div className="flex flex-wrap gap-2">
+        <div role="group" aria-label="Filter by DSA topic" className="flex flex-wrap gap-2">
           <button
+            type="button"
+            aria-pressed={selectedTopic === 'All'}
             onClick={() => filterTopic('All')}
             className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition cursor-pointer ${
               selectedTopic === 'All'
@@ -119,6 +199,8 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
           {topics.map((t) => (
             <button
               key={t.id}
+              type="button"
+              aria-pressed={selectedTopic === t.name}
               onClick={() => filterTopic(t.name)}
               className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition flex items-center gap-1.5 cursor-pointer ${
                 selectedTopic === t.name
@@ -127,7 +209,7 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
               }`}
             >
               <span>{t.name}</span>
-              <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-800 text-cyan-300">
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 tabular-nums">
                 {t.problems_solved}/{t.problem_count} • {Math.round(t.mastery_score)}%
               </span>
             </button>
@@ -136,12 +218,13 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
 
         {searchResults && (
           <div className="mt-3 pt-3 border-t border-slate-800">
-            <div className="flex items-center justify-between mb-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <span className="text-xs text-cyan-300 font-medium inline-flex items-center gap-1">
-                <Sparkles className="w-3.5 h-3.5" />
+                <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                 Semantic Search Matches (TF-IDF Cosine Similarity)
               </span>
               <button
+                type="button"
                 onClick={() => {
                   setSearchResults(null)
                   setSearchQuery('')
@@ -151,36 +234,43 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
                 Clear
               </button>
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2">
-              {searchResults.map((r) => (
-                <button
-                  key={r.id}
-                  onClick={() => openProblem(r.id)}
-                  className="text-left p-2.5 rounded-xl bg-cyan-500/5 border border-cyan-500/20 hover:border-cyan-400/50 transition cursor-pointer"
-                >
-                  <div className="text-xs font-semibold text-white">{r.title}</div>
-                  <div className="text-[11px] text-slate-400 mt-0.5 flex justify-between">
-                    <span>{r.topic}</span>
-                    <span className="text-cyan-300">sim {r.similarity}</span>
-                  </div>
-                </button>
-              ))}
-            </div>
+            {searchResults.length === 0 ? (
+              <p className="text-xs text-slate-400">No matching problems found for that query.</p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2">
+                {searchResults.map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => openProblem(r.id)}
+                    className="text-left p-2.5 rounded-xl bg-cyan-500/5 border border-cyan-500/20 hover:border-cyan-400/50 transition cursor-pointer"
+                  >
+                    <div className="text-xs font-semibold text-white">{r.title}</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5 flex justify-between gap-2">
+                      <span className="truncate">{r.topic}</span>
+                      <span className="text-cyan-300 shrink-0 tabular-nums">sim {r.similarity}</span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>
 
       {/* Problem Bank & Step-by-Step Mentor Detail */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
-        <div className="glass-card rounded-2xl p-4 space-y-2 max-h-[560px] overflow-y-auto">
-          <div className="flex items-center justify-between gap-2 mb-2">
+        <div className="glass-card rounded-2xl p-4 space-y-2 max-h-[560px] overflow-y-auto min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
             <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
               Problems ({problems.length})
             </p>
-            <div className="flex gap-1">
+            <div role="group" aria-label="Filter by difficulty" className="flex flex-wrap gap-1">
               {['All', 'Easy', 'Medium', 'Hard'].map((d) => (
                 <button
                   key={d}
+                  type="button"
+                  aria-pressed={selectedDifficulty === d}
                   onClick={() => filterTopic(selectedTopic, d)}
                   className={`text-[10px] px-2 py-0.5 rounded-full border cursor-pointer ${
                     selectedDifficulty === d
@@ -194,19 +284,31 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
             </div>
           </div>
           {loadingList && (
-            <p className="text-xs text-slate-400 py-8 text-center">Loading DSA problems…</p>
+            <p role="status" className="text-xs text-slate-400 py-8 text-center">
+              Loading DSA problems…
+            </p>
           )}
           {!loadingList && loadError && (
-            <p className="text-xs text-rose-300 py-6 text-center px-2">{loadError}</p>
+            <div role="alert" className="text-xs text-rose-300 py-6 text-center px-2 space-y-2">
+              <p>{loadError}</p>
+              <button
+                type="button"
+                onClick={() => fetchProblems(selectedTopic, selectedDifficulty)}
+                className="px-3 py-1 rounded-lg bg-slate-800 text-slate-100 border border-slate-700 cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
           )}
           {!loadingList && !loadError && problems.length === 0 && (
-            <p className="text-xs text-slate-500 py-8 text-center">No problems match these filters.</p>
+            <p className="text-xs text-slate-400 py-8 text-center">No problems match these filters.</p>
           )}
           {problems.map((p) => {
             const active = detail?.problem?.id === p.id
             return (
               <button
                 key={p.id}
+                type="button"
                 onClick={() => openProblem(p.id)}
                 className={`w-full text-left p-3 rounded-xl border transition cursor-pointer ${
                   active
@@ -215,60 +317,82 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <span className="text-sm font-medium text-white flex items-center gap-1.5">
-                    {p.user_status === 'Passed' && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
-                    {p.user_status === 'Attempted' && <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
-                    <span>{p.title}</span>
+                  <span className="text-sm font-medium text-white flex items-center gap-1.5 min-w-0">
+                    {p.user_status === 'Passed' && (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-label="Solved" />
+                    )}
+                    {p.user_status === 'Attempted' && (
+                      <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" aria-label="Attempted" />
+                    )}
+                    <span className="truncate">{p.title}</span>
                   </span>
-                  <span className={`text-[10px] px-2 py-0.5 rounded-full border shrink-0 ${diffColors[p.difficulty]}`}>
+                  <span className={`text-[10px] px-2 py-0.5 rounded-full border shrink-0 ${diffColors[p.difficulty] || diffColors.Easy}`}>
                     {p.difficulty}
                   </span>
                 </div>
-                <div className="flex items-center gap-2 text-[11px] text-slate-400 mt-1">
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400 mt-1">
                   <span>{p.topic}</span>
-                  <span>•</span>
-                  <span>{p.time_complexity}</span>
+                  <span aria-hidden="true">•</span>
+                  <span className="font-mono">{p.time_complexity}</span>
                 </div>
               </button>
             )
           })}
         </div>
 
-        <div className="xl:col-span-2 glass-card rounded-2xl p-5 max-h-[560px] overflow-y-auto space-y-4">
-          {!detail ? (
-            <div className="py-24 text-center text-slate-400 text-sm">
-              <BookOpen className="w-8 h-8 text-indigo-400/60 mx-auto mb-2" />
+        <div className="xl:col-span-2 glass-card rounded-2xl p-5 max-h-[560px] overflow-y-auto space-y-4 min-w-0">
+          {loadingDetail && (
+            <div role="status" className="py-16 text-center text-xs text-indigo-300 space-y-2">
+              <Loader2 className="w-6 h-6 animate-spin mx-auto" aria-hidden="true" />
+              <p>Loading problem details…</p>
+            </div>
+          )}
+
+          {!loadingDetail && detailError && (
+            <div role="alert" className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{detailError}</span>
+            </div>
+          )}
+
+          {!loadingDetail && !detailError && !detail && (
+            <div className="py-20 text-center text-slate-400 text-sm">
+              <BookOpen className="w-8 h-8 text-indigo-400/60 mx-auto mb-2" aria-hidden="true" />
               Select any DSA problem to view step-by-step hints, RAG concept guides, and similar problems.
             </div>
-          ) : (
+          )}
+
+          {!loadingDetail && detail?.problem && (
             <>
               <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2 mb-1">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 mb-1">
                     <span className="text-xs px-2.5 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
                       {detail.problem.topic}
                     </span>
-                    <span className={`text-xs px-2.5 py-0.5 rounded-full border ${diffColors[detail.problem.difficulty]}`}>
+                    <span className={`text-xs px-2.5 py-0.5 rounded-full border ${diffColors[detail.problem.difficulty] || diffColors.Easy}`}>
                       {detail.problem.difficulty}
                     </span>
                   </div>
-                  <h2 className="text-xl font-bold text-white">{detail.problem.title}</h2>
+                  <h2 className="text-xl font-bold text-white break-words">{detail.problem.title}</h2>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button
+                    type="button"
                     onClick={() => onAskAI?.(detail.problem.solution_code, 'explain')}
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-indigo-200 border border-slate-700 text-xs font-medium cursor-pointer"
                   >
-                    <Sparkles className="w-3.5 h-3.5" />
+                    <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                     Explain Logic
                   </button>
                   <button
-                    onClick={() => onSolveInPlayground(detail.problem.id)}
+                    type="button"
+                    onClick={() => onSolveInPlayground?.(detail.problem.id)}
                     className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-semibold shadow-lg shadow-indigo-500/20 cursor-pointer"
                   >
-                    <Code2 className="w-4 h-4" />
+                    <Code2 className="w-4 h-4" aria-hidden="true" />
                     Solve in Playground
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                 </div>
               </div>
@@ -283,8 +407,8 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
               {/* Examples */}
               <div className="space-y-2">
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">Examples</h4>
-                {detail.problem.examples.map((ex, i) => (
-                  <div key={i} className="p-3 rounded-xl bg-slate-900 border border-slate-800 font-mono text-xs space-y-1">
+                {(detail.problem.examples || []).map((ex, i) => (
+                  <div key={i} className="p-3 rounded-xl bg-slate-900 border border-slate-800 font-mono text-xs space-y-1 overflow-x-auto">
                     <div className="text-slate-300">Input: {ex.input}</div>
                     <div className="text-emerald-300">Output: {ex.output}</div>
                   </div>
@@ -294,11 +418,11 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
               {/* Step-by-Step Mentor Hints */}
               <div className="space-y-2">
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-                  <Lightbulb className="w-3.5 h-3.5" />
+                  <Lightbulb className="w-3.5 h-3.5" aria-hidden="true" />
                   Step-by-Step DSA Mentor Hints
                 </h4>
-                {detail.problem.hints.map((h, i) => (
-                  <div key={i} className="p-3 rounded-xl bg-amber-500/5 border border-amber-500/20 text-xs text-slate-200">
+                {(detail.problem.hints || []).map((h, i) => (
+                  <div key={i} className="p-3 rounded-xl bg-amber-500/5 border border-amber-500/20 text-xs text-slate-200 leading-relaxed">
                     <strong className="text-amber-300 mr-1.5">Step {i + 1}:</strong>
                     {h}
                   </div>
@@ -308,6 +432,8 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
               {/* Optimal Solution Toggle */}
               <div>
                 <button
+                  type="button"
+                  aria-expanded={showSolution}
                   onClick={() => setShowSolution((v) => !v)}
                   className="text-xs px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-slate-700 cursor-pointer"
                 >
@@ -315,25 +441,25 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
                 </button>
                 {showSolution && (
                   <div className="mt-3 space-y-2">
-                    <div className="flex gap-2 text-xs">
-                      <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
+                    <div className="flex flex-wrap gap-2 text-xs">
+                      <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono">
                         Time: {detail.problem.time_complexity}
                       </span>
-                      <span className="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300">
+                      <span className="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 font-mono">
                         Space: {detail.problem.space_complexity}
                       </span>
                     </div>
                     <p className="text-xs text-slate-300 whitespace-pre-wrap leading-relaxed">
                       {detail.problem.solution_explanation}
                     </p>
-                    <pre className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-emerald-200 overflow-x-auto">
-                      {detail.problem.solution_code}
+                    <pre className="p-3 rounded-xl cm-code-block border text-xs font-mono overflow-x-auto">
+                      <code>{detail.problem.solution_code}</code>
                     </pre>
                   </div>
                 )}
               </div>
 
-              {/* Similar Problems via ML Semantic Search */}
+              {/* Similar Problems */}
               {detail.similar_problems?.length > 0 && (
                 <div className="pt-3 border-t border-slate-800">
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-cyan-300 mb-2">
@@ -343,13 +469,14 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
                     {detail.similar_problems.map((sp) => (
                       <button
                         key={sp.id}
+                        type="button"
                         onClick={() => openProblem(sp.id)}
                         className="text-left p-2.5 rounded-xl bg-slate-900 border border-slate-800 hover:border-cyan-500/40 cursor-pointer"
                       >
-                        <div className="text-xs font-medium text-white">{sp.title}</div>
+                        <div className="text-xs font-medium text-white truncate">{sp.title}</div>
                         <div className="text-[11px] text-slate-400 flex justify-between mt-0.5">
                           <span>{sp.topic}</span>
-                          <span className="text-cyan-300">{Math.round(sp.similarity * 100)}%</span>
+                          <span className="text-cyan-300 tabular-nums">{Math.round(sp.similarity * 100)}%</span>
                         </div>
                       </button>
                     ))}

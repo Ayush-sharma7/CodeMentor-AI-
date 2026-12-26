@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Trophy,
   CheckCircle2,
@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import { api } from '../api.js'
 import { ListSkeleton } from './Skeleton.jsx'
+import { useToast } from './ToastContext.jsx'
 
 const LEVELS = ['Beginner', 'Intermediate', 'Advanced']
 const TOPICS = [
@@ -28,6 +29,7 @@ const TOPICS = [
 ]
 
 export default function QuizView({ recommendedDifficulty, initialTopic, quizHistory, onRefreshDashboard }) {
+  const toast = useToast()
   const [difficulty, setDifficulty] = useState(recommendedDifficulty || 'Beginner')
   const [topic, setTopic] = useState(initialTopic || 'Mixed')
   const [count, setCount] = useState(5)
@@ -37,10 +39,20 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
   const [answers, setAnswers] = useState({})
   const [result, setResult] = useState(null)
   const [loading, setLoading] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [aiUnavailable, setAiUnavailable] = useState(false)
   const [aiError, setAiError] = useState('')
-  const lastKeyRef = React.useRef('')
+  const lastKeyRef = useRef('')
+  const genReqRef = useRef(0)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     if (recommendedDifficulty && !userPickedDifficulty && recommendedDifficulty !== difficulty) {
@@ -52,33 +64,40 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
     if (initialTopic) setTopic(initialTopic)
   }, [initialTopic])
 
-  useEffect(() => {
-    const key = `${topic}|${difficulty}|${count}`
-    if (lastKeyRef.current === key) return
-    lastKeyRef.current = key
-    generateQuiz(topic, difficulty, count)
-  }, [difficulty, topic, count])
-
-  const generateQuiz = async (t, lvl, n) => {
+  const generateQuiz = useCallback(async (t, lvl, n) => {
+    const reqId = ++genReqRef.current
     setLoading(true)
     setError('')
     setResult(null)
     setAnswers({})
     try {
       const res = await api.generateQuiz({ topic: t, difficulty: lvl, count: n })
-      setQuestions(res.questions || [])
-      setQuizToken(res.quiz_token || '')
-      setAiUnavailable(!!res.ai_unavailable)
-      setAiError(res.ai_error || '')
+      if (!mountedRef.current || reqId !== genReqRef.current) return
+      setQuestions(Array.isArray(res?.questions) ? res.questions : [])
+      setQuizToken(res?.quiz_token || '')
+      setAiUnavailable(!!res?.ai_unavailable)
+      setAiError(res?.ai_error || '')
     } catch (err) {
+      if (!mountedRef.current || reqId !== genReqRef.current) return
       setError(err?.message || 'Could not generate quiz. Please try again.')
     } finally {
-      setLoading(false)
+      if (mountedRef.current && reqId === genReqRef.current) {
+        setLoading(false)
+      }
     }
-  }
+  }, [])
+
+  useEffect(() => {
+    const key = `${topic}|${difficulty}|${count}`
+    if (lastKeyRef.current === key) return
+    lastKeyRef.current = key
+    generateQuiz(topic, difficulty, count)
+  }, [difficulty, topic, count, generateQuiz])
 
   const handleSubmit = async () => {
+    if (submitting || questions.length === 0) return
     setError('')
+    setSubmitting(true)
     const payload = {
       topic,
       difficulty,
@@ -90,10 +109,17 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
     }
     try {
       const res = await api.submitQuiz(payload)
+      if (!mountedRef.current) return
       setResult(res)
+      toast.success(`Quiz graded: ${res.score}/${res.total_questions} (${res.accuracy}%).`)
       onRefreshDashboard?.()
     } catch (err) {
-      setError(err?.message || 'Could not submit quiz. Please sign in to save and grade results.')
+      if (!mountedRef.current) return
+      const msg = err?.message || 'Could not submit quiz. Please sign in to save and grade results.'
+      setError(msg)
+      toast.error(msg)
+    } finally {
+      if (mountedRef.current) setSubmitting(false)
     }
   }
 
@@ -101,14 +127,16 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
-      <div className="xl:col-span-2 space-y-4">
+      <div className="xl:col-span-2 space-y-4 min-w-0">
         {/* Quiz Generator Controls */}
         <div className="glass-card rounded-2xl p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
+            <div role="group" aria-label="Quiz difficulty" className="flex flex-wrap items-center gap-2">
               {LEVELS.map((lvl) => (
                 <button
                   key={lvl}
+                  type="button"
+                  aria-pressed={difficulty === lvl}
                   onClick={() => {
                     setUserPickedDifficulty(true)
                     setDifficulty(lvl)
@@ -130,11 +158,16 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
             </div>
 
             <button
+              type="button"
               onClick={() => generateQuiz(topic, difficulty, count)}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-200 border border-slate-700 cursor-pointer"
             >
-              {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
+              {loading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
               New Quiz
             </button>
           </div>
@@ -144,62 +177,68 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
               title={aiError || 'Live AI model was unavailable; showing curated quiz bank.'}
               className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-full bg-rose-500/15 border border-rose-500/35 text-rose-200 font-medium"
             >
-              <AlertTriangle className="w-3 h-3" />
+              <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
               AI unavailable — showing curated quiz bank
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-3 pt-1 border-t border-slate-800">
-            <label className="text-[11px] text-slate-400 flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-800">
+            <label htmlFor="quiz-topic-select" className="text-[11px] text-slate-400 flex items-center gap-2">
               Topic:
               <select
+                id="quiz-topic-select"
                 value={topic}
                 onChange={(e) => setTopic(e.target.value)}
-                className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-slate-100 outline-none"
+                className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-slate-100 outline-none focus:border-indigo-400"
               >
                 {TOPICS.map((t) => (
-                  <option key={t} value={t}>{t}</option>
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
                 ))}
               </select>
             </label>
-            <label className="text-[11px] text-slate-400 flex items-center gap-2">
+            <label htmlFor="quiz-count-select" className="text-[11px] text-slate-400 flex items-center gap-2">
               Questions:
               <select
+                id="quiz-count-select"
                 value={count}
                 onChange={(e) => setCount(Number(e.target.value))}
-                className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-slate-100 outline-none"
+                className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-slate-100 outline-none focus:border-indigo-400"
               >
                 {[3, 5, 8].map((n) => (
-                  <option key={n} value={n}>{n}</option>
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
                 ))}
               </select>
             </label>
           </div>
         </div>
 
-        {/* Score Banner */}
         {error && (
-          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-xs text-rose-200">
+          <div role="alert" className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-xs text-rose-200">
             {error}
           </div>
         )}
 
         {result && (
-          <div className="glass-card rounded-2xl p-5 border-emerald-500/30 flex items-center justify-between gap-4">
+          <div role="status" className="glass-card rounded-2xl p-5 border-emerald-500/30 flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3">
-              <div className="p-3 rounded-xl bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                <Trophy className="w-6 h-6" />
+              <div className="p-3 rounded-xl bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
+                <Trophy className="w-6 h-6" aria-hidden="true" />
               </div>
               <div>
                 <h3 className="text-lg font-bold text-white">
                   You scored {result.score} / {result.total_questions} ({result.accuracy}%)
                 </h3>
                 <p className="text-xs text-slate-300">
-                  Topic mastery & adaptive recommendations updated from your quiz result.
+                  Topic mastery &amp; adaptive recommendations updated from your quiz result.
                 </p>
               </div>
             </div>
             <button
+              type="button"
               onClick={() => generateQuiz(topic, difficulty, count)}
               className="px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-xs font-semibold text-white cursor-pointer"
             >
@@ -218,7 +257,7 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
             {questions.map((q, idx) => {
               const graded = result?.results?.find((r) => r.id === q.id)
               return (
-                <div key={q.id} className="glass-card rounded-2xl p-5 space-y-3">
+                <fieldset key={q.id} className="glass-card rounded-2xl p-5 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-indigo-300">
                       Question {idx + 1} • {q.topic}
@@ -229,14 +268,18 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
                           graded.is_correct ? 'text-emerald-300' : 'text-rose-300'
                         }`}
                       >
-                        {graded.is_correct ? <CheckCircle2 className="w-4 h-4" /> : <XCircle className="w-4 h-4" />}
+                        {graded.is_correct ? (
+                          <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                        ) : (
+                          <XCircle className="w-4 h-4" aria-hidden="true" />
+                        )}
                         {graded.is_correct ? 'Correct' : 'Incorrect'}
                       </span>
                     )}
                   </div>
-                  <p className="text-sm font-medium text-white">{q.question}</p>
+                  <legend className="text-sm font-medium text-white w-full leading-relaxed">{q.question}</legend>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {q.options.map((opt, optIdx) => {
+                    {(q.options || []).map((opt, optIdx) => {
                       const selected = answers[q.id] === optIdx
                       let style = 'bg-slate-900/80 border-slate-700/80 text-slate-200 hover:bg-slate-800'
                       if (graded) {
@@ -253,6 +296,8 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
                       return (
                         <button
                           key={optIdx}
+                          type="button"
+                          aria-pressed={selected}
                           disabled={!!result}
                           onClick={() => setAnswers((prev) => ({ ...prev, [q.id]: optIdx }))}
                           className={`text-left p-3 rounded-xl border text-xs transition cursor-pointer disabled:cursor-default ${style}`}
@@ -264,24 +309,30 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
                     })}
                   </div>
                   {graded && (
-                    <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-800 text-xs text-slate-300">
+                    <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-800 text-xs text-slate-300 leading-relaxed">
                       <strong className="text-cyan-300">Explanation: </strong>
                       {graded.explanation}
                     </div>
                   )}
-                </div>
+                </fieldset>
               )
             })}
 
             {!result && questions.length > 0 && (
               <div className="flex justify-end">
                 <button
+                  type="button"
                   onClick={handleSubmit}
-                  disabled={answeredCount < questions.length}
+                  disabled={submitting || answeredCount < questions.length}
+                  aria-busy={submitting}
                   className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
                 >
-                  <Sparkles className="w-4 h-4" />
-                  Submit Quiz ({answeredCount}/{questions.length} answered)
+                  {submitting ? (
+                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" aria-hidden="true" />
+                  )}
+                  {submitting ? 'Grading...' : `Submit Quiz (${answeredCount}/${questions.length} answered)`}
                 </button>
               </div>
             )}
@@ -290,7 +341,7 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
       </div>
 
       {/* Right Sidebar: Quiz History */}
-      <div className="glass-card rounded-2xl p-5 h-fit space-y-3">
+      <div className="glass-card rounded-2xl p-5 h-fit space-y-3 min-w-0">
         <h3 className="text-sm font-semibold text-white">Recent Quiz Results</h3>
         <div className="space-y-2">
           {(quizHistory || []).length === 0 ? (
@@ -299,13 +350,13 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
             quizHistory.map((q) => (
               <div
                 key={q.id}
-                className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 flex items-center justify-between text-xs"
+                className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 flex items-center justify-between gap-2 text-xs"
               >
-                <div>
-                  <div className="font-medium text-slate-100">{q.topic}</div>
+                <div className="min-w-0">
+                  <div className="font-medium text-slate-100 truncate">{q.topic}</div>
                   <div className="text-[11px] text-slate-400">{q.difficulty}</div>
                 </div>
-                <div className="text-right">
+                <div className="text-right shrink-0 tabular-nums">
                   <div
                     className={`font-bold ${
                       q.accuracy >= 80 ? 'text-emerald-300' : q.accuracy >= 60 ? 'text-indigo-300' : 'text-amber-300'

@@ -1,15 +1,12 @@
 import React, { useEffect, useState } from 'react'
 import { X, Save, LogOut, Flame, Award, Loader2, CheckCircle2, KeyRound, Trash2 } from 'lucide-react'
 import { api } from '../api.js'
-
-function getInitials(name = '') {
-  const parts = name.trim().split(/\s+/).filter(Boolean)
-  if (parts.length === 0) return 'CM'
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
-  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
-}
+import { getInitials } from '../utils.js'
+import { useModalAccessibility } from '../hooks/useModalAccessibility.js'
+import { useToast } from './ToastContext.jsx'
 
 export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut, onAccountDeleted }) {
+  const toast = useToast()
   const [fullName, setFullName] = useState('')
   const [skillLevel, setSkillLevel] = useState('Beginner')
   const [goal, setGoal] = useState('')
@@ -20,8 +17,12 @@ export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut
   const [showPwdForm, setShowPwdForm] = useState(false)
   const [curPwd, setCurPwd] = useState('')
   const [newPwd, setNewPwd] = useState('')
+  const [changingPwd, setChangingPwd] = useState(false)
   const [pwdMsg, setPwdMsg] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+
+  const dialogRef = useModalAccessibility(open && !!user, onClose)
 
   useEffect(() => {
     if (open && user) {
@@ -39,12 +40,17 @@ export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut
     }
   }, [open, user])
 
+  if (!open || !user) return null
+
   const handlePasswordChange = async () => {
+    if (changingPwd) return
     setPwdMsg('')
     setError('')
+    setChangingPwd(true)
     try {
       await api.auth.changePassword({ current_password: curPwd, new_password: newPwd })
       setPwdMsg('Password updated! Please sign in again with your new password.')
+      toast.success('Password updated. Please sign in again.')
       setCurPwd('')
       setNewPwd('')
       setShowPwdForm(false)
@@ -53,86 +59,114 @@ export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut
         onSignOut?.()
       }, 1200)
     } catch (err) {
-      setError(err.message || 'Could not change password.')
+      const m = err?.message || 'Could not change password.'
+      setError(m)
+      toast.error(m)
+    } finally {
+      setChangingPwd(false)
     }
   }
 
   const handleDeleteAccount = async () => {
+    if (deleting) return
     setError('')
+    setDeleting(true)
     try {
       await api.auth.deleteAccount()
       onClose()
       onAccountDeleted?.()
     } catch (err) {
-      setError(err.message || 'Could not delete account.')
+      const m = err?.message || 'Could not delete account.'
+      setError(m)
+      toast.error(m)
+    } finally {
+      setDeleting(false)
     }
   }
 
-  if (!open || !user) return null
-
   const save = async (e) => {
     e.preventDefault()
+    if (saving) return
     setSaving(true)
     setMsg('')
     setError('')
     try {
       const res = await api.auth.updateProfile({
-        full_name: fullName,
+        full_name: fullName.trim(),
         skill_level: skillLevel,
-        goal,
-        bio,
+        goal: goal.trim(),
+        bio: bio.trim(),
       })
       onUpdated?.(res.user)
       setMsg('Profile updated!')
     } catch (err) {
-      setError(err.message || 'Could not update profile.')
+      const m = err?.message || 'Could not update profile.'
+      setError(m)
+      toast.error(m)
     } finally {
       setSaving(false)
     }
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-      <div className="w-full max-w-lg rounded-2xl bg-slate-900 border border-slate-700/80 shadow-2xl overflow-hidden">
-        <div className="p-5 border-b border-slate-800 flex items-center justify-between bg-gradient-to-r from-indigo-500/10 to-cyan-500/5">
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-indigo-500 to-cyan-400 flex items-center justify-center text-base font-bold text-white shadow-lg">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="profile-modal-title"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl bg-slate-900 border border-slate-700/80 shadow-2xl"
+      >
+        <div className="p-5 border-b border-slate-800 flex items-center justify-between gap-2 bg-gradient-to-r from-indigo-500/10 to-cyan-500/5">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-indigo-500 to-cyan-400 flex items-center justify-center text-base font-bold text-white shadow-lg shrink-0">
               {getInitials(fullName || user.full_name)}
             </div>
-            <div>
-              <h3 className="text-base font-bold text-white">Profile & Preferences</h3>
-              <p className="text-xs text-slate-400">{user.email}</p>
+            <div className="min-w-0">
+              <h3 id="profile-modal-title" className="text-base font-bold text-white truncate">
+                Profile &amp; Preferences
+              </h3>
+              <p className="text-xs text-slate-400 truncate">{user.email}</p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+            aria-label="Close profile dialog"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer shrink-0"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
         <form onSubmit={save} className="p-5 space-y-4">
           <div className="grid grid-cols-2 gap-3">
             <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center gap-2.5">
-              <Flame className="w-5 h-5 text-amber-400" />
+              <Flame className="w-5 h-5 text-amber-400 shrink-0" aria-hidden="true" />
               <div>
-                <p className="text-xs font-bold text-white">{user.current_streak || 0} days</p>
+                <p className="text-xs font-bold text-white tabular-nums">{user.current_streak || 0} days</p>
                 <p className="text-[10px] text-slate-400">Current streak</p>
               </div>
             </div>
             <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center gap-2.5">
-              <Award className="w-5 h-5 text-emerald-400" />
+              <Award className="w-5 h-5 text-emerald-400 shrink-0" aria-hidden="true" />
               <div>
-                <p className="text-xs font-bold text-white">{user.best_streak || 0} days</p>
+                <p className="text-xs font-bold text-white tabular-nums">{user.best_streak || 0} days</p>
                 <p className="text-[10px] text-slate-400">Best streak</p>
               </div>
             </div>
           </div>
 
           <div>
-            <label className="text-[11px] font-medium text-slate-300 mb-1 block">Full Name</label>
+            <label htmlFor="profile-fullname" className="text-[11px] font-medium text-slate-300 mb-1 block">
+              Full Name
+            </label>
             <input
+              id="profile-fullname"
               type="text"
               required
               value={fullName}
@@ -142,12 +176,13 @@ export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut
           </div>
 
           <div>
-            <label className="text-[11px] font-medium text-slate-300 mb-1 block">Current Skill Level</label>
-            <div className="grid grid-cols-3 gap-2">
+            <span className="text-[11px] font-medium text-slate-300 mb-1 block">Current Skill Level</span>
+            <div role="group" aria-label="Skill level" className="grid grid-cols-3 gap-2">
               {['Beginner', 'Intermediate', 'Advanced'].map((lvl) => (
                 <button
                   type="button"
                   key={lvl}
+                  aria-pressed={skillLevel === lvl}
                   onClick={() => setSkillLevel(lvl)}
                   className={`py-2 rounded-xl text-xs font-medium border transition cursor-pointer ${
                     skillLevel === lvl
@@ -162,8 +197,11 @@ export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut
           </div>
 
           <div>
-            <label className="text-[11px] font-medium text-slate-300 mb-1 block">Learning Goal</label>
+            <label htmlFor="profile-goal" className="text-[11px] font-medium text-slate-300 mb-1 block">
+              Learning Goal
+            </label>
             <input
+              id="profile-goal"
               type="text"
               value={goal}
               onChange={(e) => setGoal(e.target.value)}
@@ -173,8 +211,11 @@ export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut
           </div>
 
           <div>
-            <label className="text-[11px] font-medium text-slate-300 mb-1 block">Bio</label>
+            <label htmlFor="profile-bio" className="text-[11px] font-medium text-slate-300 mb-1 block">
+              Bio
+            </label>
             <textarea
+              id="profile-bio"
               rows={2}
               value={bio}
               onChange={(e) => setBio(e.target.value)}
@@ -183,15 +224,19 @@ export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut
             />
           </div>
 
-          {error && <p className="text-xs text-rose-300">{error}</p>}
+          {error && (
+            <p role="alert" className="text-xs text-rose-300">
+              {error}
+            </p>
+          )}
           {msg && (
-            <p className="text-xs text-emerald-300 inline-flex items-center gap-1">
-              <CheckCircle2 className="w-3.5 h-3.5" /> {msg}
+            <p role="status" className="text-xs text-emerald-300 inline-flex items-center gap-1">
+              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" /> {msg}
             </p>
           )}
           {pwdMsg && (
-            <p className="text-xs text-emerald-300 inline-flex items-center gap-1">
-              <CheckCircle2 className="w-3.5 h-3.5" /> {pwdMsg}
+            <p role="status" className="text-xs text-emerald-300 inline-flex items-center gap-1">
+              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" /> {pwdMsg}
             </p>
           )}
 
@@ -200,21 +245,23 @@ export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut
             <div className="flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
+                aria-expanded={showPwdForm}
                 onClick={() => setShowPwdForm((v) => !v)}
                 className="inline-flex items-center gap-1.5 text-xs text-indigo-300 hover:text-indigo-200 cursor-pointer"
               >
-                <KeyRound className="w-3.5 h-3.5" />
+                <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
                 {showPwdForm ? 'Cancel Password Change' : 'Change Password'}
               </button>
-              {user.id !== 'demo-student' && (
-                confirmDelete ? (
+              {user.id !== 'demo-student' &&
+                (confirmDelete ? (
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
+                      disabled={deleting}
                       onClick={handleDeleteAccount}
-                      className="text-[11px] px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer"
+                      className="text-[11px] px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white font-semibold cursor-pointer"
                     >
-                      Confirm Delete
+                      {deleting ? 'Deleting...' : 'Confirm Delete'}
                     </button>
                     <button
                       type="button"
@@ -228,27 +275,38 @@ export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut
                   <button
                     type="button"
                     onClick={() => setConfirmDelete(true)}
-                    className="inline-flex items-center gap-1 text-[11px] text-rose-400/80 hover:text-rose-300 cursor-pointer"
+                    className="inline-flex items-center gap-1 text-[11px] text-rose-400/90 hover:text-rose-300 cursor-pointer"
                   >
-                    <Trash2 className="w-3 h-3" /> Delete Account
+                    <Trash2 className="w-3 h-3" aria-hidden="true" /> Delete Account
                   </button>
-                )
-              )}
+                ))}
             </div>
 
             {showPwdForm && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                <input
-                  type="password"
-                  placeholder="Current password"
-                  value={curPwd}
-                  onChange={(e) => setCurPwd(e.target.value)}
-                  className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-indigo-400"
-                />
-                <div className="flex gap-1.5">
+                <div>
+                  <label htmlFor="profile-cur-pwd" className="sr-only">
+                    Current password
+                  </label>
                   <input
+                    id="profile-cur-pwd"
                     type="password"
-                    placeholder="New password (6+)"
+                    autoComplete="current-password"
+                    placeholder="Current password"
+                    value={curPwd}
+                    onChange={(e) => setCurPwd(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-indigo-400"
+                  />
+                </div>
+                <div className="flex gap-1.5">
+                  <label htmlFor="profile-new-pwd" className="sr-only">
+                    New password
+                  </label>
+                  <input
+                    id="profile-new-pwd"
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="New password (8+)"
                     value={newPwd}
                     onChange={(e) => setNewPwd(e.target.value)}
                     className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-indigo-400"
@@ -256,26 +314,26 @@ export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut
                   <button
                     type="button"
                     onClick={handlePasswordChange}
-                    disabled={!curPwd || newPwd.length < 6}
-                    className="px-2.5 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
+                    disabled={changingPwd || !curPwd || newPwd.length < 8}
+                    className="px-2.5 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white text-xs font-medium cursor-pointer shrink-0"
                   >
-                    Update
+                    {changingPwd ? '...' : 'Update'}
                   </button>
                 </div>
               </div>
             )}
           </div>
 
-          <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-3">
+          <div className="pt-2 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
             <button
               type="button"
               onClick={() => {
                 onClose()
-                onSignOut()
+                onSignOut?.()
               }}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium text-rose-300 hover:bg-rose-500/15 border border-rose-500/20 cursor-pointer"
             >
-              <LogOut className="w-3.5 h-3.5" /> Sign Out
+              <LogOut className="w-3.5 h-3.5" aria-hidden="true" /> Sign Out
             </button>
             <div className="flex gap-2">
               <button
@@ -288,9 +346,14 @@ export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut
               <button
                 type="submit"
                 disabled={saving}
+                aria-busy={saving}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-500 hover:bg-indigo-400 disabled:opacity-60 text-white cursor-pointer"
               >
-                {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                {saving ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
                 Save Changes
               </button>
             </div>

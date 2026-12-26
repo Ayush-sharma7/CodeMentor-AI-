@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   LayoutDashboard,
   Sparkles,
@@ -22,6 +22,7 @@ import {
   MessageSquarePlus,
 } from 'lucide-react'
 import { api, authStorage } from './api.js'
+import { moduleToPath, parseModuleFromLocation } from './utils.js'
 import DashboardView from './components/DashboardView.jsx'
 import AssistantView from './components/AssistantView.jsx'
 import DsaLearningView from './components/DsaLearningView.jsx'
@@ -37,6 +38,7 @@ import AuthModal from './components/AuthModal.jsx'
 import ProfileModal from './components/ProfileModal.jsx'
 import ErrorBoundary from './components/ErrorBoundary.jsx'
 import QuickJumpModal from './components/QuickJumpModal.jsx'
+import { ToastProvider, useToast } from './components/ToastContext.jsx'
 
 const NAV_ITEMS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -50,10 +52,17 @@ const NAV_ITEMS = [
   { id: 'analytics', label: 'Analytics', icon: BarChart3 },
 ]
 
-export default function App() {
-  const [tab, setTab] = useState('dashboard')
+function AppShell() {
+  const toast = useToast()
+  const [tab, setTab] = useState(() => {
+    if (typeof window === 'undefined') return 'dashboard'
+    return parseModuleFromLocation(window.location)
+  })
   const [health, setHealth] = useState(null)
+  const [healthStatus, setHealthStatus] = useState('loading') // 'loading' | 'ok' | 'degraded' | 'offline'
   const [dashboard, setDashboard] = useState(null)
+  const [dashboardLoading, setDashboardLoading] = useState(true)
+  const [dashboardError, setDashboardError] = useState('')
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [quickJumpOpen, setQuickJumpOpen] = useState(false)
@@ -71,7 +80,6 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false)
   const [authModalMode, setAuthModalMode] = useState('signin')
   const [profileModalOpen, setProfileModalOpen] = useState(false)
-  const [toast, setToast] = useState('')
 
   // Shared handoff states between tabs
   const [assistantCode, setAssistantCode] = useState('')
@@ -82,6 +90,45 @@ export default function App() {
   const [dsaProblemId, setDsaProblemId] = useState('')
   const [dsaTopic, setDsaTopic] = useState('All')
   const [quizTopic, setQuizTopic] = useState('Mixed')
+
+  const dashboardReqRef = useRef(0)
+  const healthReqRef = useRef(0)
+  const dashboardRef = useRef(null)
+  const menuBtnRef = useRef(null)
+  const sidebarCloseBtnRef = useRef(null)
+
+  useEffect(() => {
+    dashboardRef.current = dashboard
+  }, [dashboard])
+
+  const navigate = useCallback((nextTab, { replace = false } = {}) => {
+    const valid = NAV_ITEMS.some((n) => n.id === nextTab) ? nextTab : 'dashboard'
+    setTab(valid)
+    setSidebarOpen(false)
+    if (typeof window !== 'undefined' && window.history) {
+      const targetPath = moduleToPath(valid)
+      if (window.location.pathname !== targetPath || window.location.hash) {
+        const fn = replace ? 'replaceState' : 'pushState'
+        window.history[fn]({ tab: valid }, '', targetPath)
+      }
+    }
+  }, [])
+
+  // Sync invalid initial routes cleanly & listen for browser Back/Forward
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    const initial = parseModuleFromLocation(window.location)
+    const canonical = moduleToPath(initial)
+    if (window.location.pathname !== canonical || window.location.hash) {
+      window.history.replaceState({ tab: initial }, '', canonical)
+    }
+    const onPopState = () => {
+      setTab(parseModuleFromLocation(window.location))
+      setSidebarOpen(false)
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
 
   useEffect(() => {
     const html = document.documentElement
@@ -100,154 +147,285 @@ export default function App() {
         e.preventDefault()
         setQuickJumpOpen((v) => !v)
       }
-      if (e.key === 'Escape') {
-        setQuickJumpOpen(false)
+      if (e.key === 'Escape' && sidebarOpen) {
+        setSidebarOpen(false)
+        menuBtnRef.current?.focus()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
+  }, [sidebarOpen])
 
-  const showToast = (msg) => {
-    setToast(msg)
-    setTimeout(() => setToast(''), 3000)
-  }
+  useEffect(() => {
+    if (sidebarOpen) {
+      requestAnimationFrame(() => sidebarCloseBtnRef.current?.focus())
+    }
+  }, [sidebarOpen])
 
-  const refreshDashboard = useCallback(async () => {
+  const refreshHealth = useCallback(async () => {
+    const reqId = ++healthReqRef.current
     try {
-      const [h, d] = await Promise.all([api.health(), api.dashboard()])
+      const h = await api.health()
+      if (reqId !== healthReqRef.current) return
       setHealth(h)
-      setDashboard(d)
-      if (authStorage.getToken() && d?.user?.id && d.user.id !== 'demo-student') {
-        setAuthUser(d.user)
-      } else if (authStorage.getToken() && d?.user?.id === 'demo-student') {
-        setAuthUser((prev) => (prev ? d.user : prev))
-      }
+      if (h?.status === 'ok') setHealthStatus('ok')
+      else if (h?.status === 'degraded') setHealthStatus('degraded')
+      else setHealthStatus('offline')
     } catch {
-      setHealth({ status: 'error' })
+      if (reqId !== healthReqRef.current) return
+      setHealth({ status: 'offline' })
+      setHealthStatus('offline')
     }
   }, [])
 
+  const refreshDashboard = useCallback(
+    async ({ silent = false } = {}) => {
+      const reqId = ++dashboardReqRef.current
+      if (!silent || !dashboardRef.current) {
+        setDashboardLoading(true)
+      }
+
+      const [healthResult, dashboardResult] = await Promise.allSettled([
+        api.health(),
+        api.dashboard(),
+      ])
+
+      if (reqId !== dashboardReqRef.current) return
+
+      // Handle health independently so a health failure never breaks dashboard data
+      if (healthResult.status === 'fulfilled') {
+        const h = healthResult.value
+        setHealth(h)
+        if (h?.status === 'ok') setHealthStatus('ok')
+        else if (h?.status === 'degraded') setHealthStatus('degraded')
+        else setHealthStatus('offline')
+      } else {
+        setHealth({ status: 'offline' })
+        setHealthStatus('offline')
+      }
+
+      // Handle dashboard independently and never wipe valid existing data on failure
+      if (dashboardResult.status === 'fulfilled') {
+        const d = dashboardResult.value
+        if (d && typeof d === 'object') {
+          setDashboard(d)
+          setDashboardError('')
+          if (authStorage.getToken() && d?.user?.id && d.user.id !== 'demo-student' && d.user.id !== 'guest') {
+            setAuthUser((prev) => ({ ...(prev || {}), ...d.user }))
+          } else if (authStorage.getToken() && d?.user?.id === 'demo-student') {
+            setAuthUser((prev) => (prev ? { ...prev, ...d.user } : prev))
+          }
+        } else {
+          const msg = 'Received an unexpected dashboard response from the server.'
+          setDashboardError(msg)
+          if (dashboardRef.current && silent) toast.warning(msg)
+        }
+      } else {
+        const msg = dashboardResult.reason?.message || 'Could not load dashboard data. Please retry.'
+        setDashboardError(msg)
+        if (dashboardRef.current) {
+          toast.warning(`Could not refresh dashboard: ${msg}`)
+        }
+      }
+
+      setDashboardLoading(false)
+    },
+    [toast]
+  )
+
   useEffect(() => {
+    let active = true
     const token = authStorage.getToken()
     if (token) {
       api.auth
         .me()
-        .then((res) => setAuthUser(res.user))
-        .catch(() => {
-          authStorage.setToken('')
-          setAuthUser(null)
+        .then((res) => {
+          if (active) setAuthUser(res.user)
         })
-        .finally(() => refreshDashboard())
+        .catch((err) => {
+          if (!active) return
+          // Only clear stored token when the server explicitly rejects auth (401/403)
+          if (err?.status === 401 || err?.status === 403) {
+            authStorage.setToken('')
+            setAuthUser(null)
+          }
+        })
+        .finally(() => {
+          if (active) refreshDashboard()
+        })
     } else {
       refreshDashboard()
     }
+    return () => {
+      active = false
+    }
   }, [refreshDashboard])
 
-  const openAuth = (mode = 'signin') => {
+  const openAuth = useCallback((mode = 'signin') => {
     setAuthModalMode(mode)
     setAuthModalOpen(true)
-  }
+  }, [])
 
-  const handleAuthSuccess = (user) => {
-    setAuthUser(user)
-    showToast(`Welcome, ${user.full_name}!`)
-    refreshDashboard()
-  }
+  const handleAuthSuccess = useCallback(
+    (user) => {
+      setAuthUser(user)
+      toast.success(`Welcome, ${user.full_name}!`)
+      refreshDashboard({ silent: true })
+    },
+    [refreshDashboard, toast]
+  )
 
-  const handleProfileUpdated = (user) => {
-    setAuthUser(user)
-    refreshDashboard()
-  }
+  const handleProfileUpdated = useCallback(
+    (user) => {
+      setAuthUser(user)
+      toast.success('Profile updated.')
+      refreshDashboard({ silent: true })
+    },
+    [refreshDashboard, toast]
+  )
 
-  const handleSignOut = async () => {
+  const handleSignOut = useCallback(async () => {
     try {
       await api.auth.signout()
     } catch {
-      // ignore
+      // still clear local session on signout
     }
     authStorage.setToken('')
     setAuthUser(null)
-    showToast('Signed out successfully.')
-    refreshDashboard()
-  }
+    toast.info('Signed out successfully.')
+    refreshDashboard({ silent: true })
+  }, [refreshDashboard, toast])
 
-  const handleAccountDeleted = () => {
+  const handleAccountDeleted = useCallback(() => {
     authStorage.setToken('')
     setAuthUser(null)
-    showToast('Account deleted.')
-    refreshDashboard()
-  }
+    toast.info('Account deleted.')
+    refreshDashboard({ silent: true })
+  }, [refreshDashboard, toast])
 
-  const openProblemInDsa = (problemId) => {
-    setDsaProblemId(problemId)
-    setTab('dsa')
-  }
-
-  const solveInPlayground = (problemId) => {
-    setPlaygroundProblemId(problemId)
-    setPlaygroundCode('')
-    setTab('playground')
-  }
-
-  const openCodeInPlayground = (code) => {
-    setPlaygroundProblemId('')
-    setPlaygroundCode(code)
-    setTab('playground')
-  }
-
-  const askAI = (code, mode = 'debug', errorOutput = '') => {
-    setAssistantCode(code)
-    setAssistantMode(mode)
-    setAssistantError(errorOutput)
-    setTab('assistant')
-  }
-
-  const quickJumpItems = [
-    ...NAV_ITEMS.map((n) => ({ id: n.id, label: n.label, icon: n.icon, hint: 'View', action: () => setTab(n.id) })),
-    {
-      id: 'feedback',
-      label: 'Send Feedback',
-      icon: MessageSquarePlus,
-      hint: 'Action',
-      action: () => setFeedbackOpen(true),
+  const openProblemInDsa = useCallback(
+    (problemId) => {
+      setDsaProblemId(problemId)
+      navigate('dsa')
     },
-    {
-      id: 'toggle-theme',
-      label: theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode',
-      icon: theme === 'dark' ? Sun : Moon,
-      hint: 'Theme',
-      action: () => setTheme((t) => (t === 'dark' ? 'light' : 'dark')),
-    },
-  ]
+    [navigate]
+  )
 
-  const currentNav = NAV_ITEMS.find((n) => n.id === tab)
+  const solveInPlayground = useCallback(
+    (problemId) => {
+      setPlaygroundProblemId(problemId)
+      setPlaygroundCode('')
+      navigate('playground')
+    },
+    [navigate]
+  )
+
+  const openCodeInPlayground = useCallback(
+    (code) => {
+      setPlaygroundProblemId('')
+      setPlaygroundCode(code)
+      navigate('playground')
+    },
+    [navigate]
+  )
+
+  const askAI = useCallback(
+    (code, mode = 'debug', errorOutput = '') => {
+      setAssistantCode(code)
+      setAssistantMode(mode)
+      setAssistantError(errorOutput)
+      navigate('assistant')
+    },
+    [navigate]
+  )
+
+  const toggleTheme = useCallback(() => {
+    setTheme((t) => (t === 'dark' ? 'light' : 'dark'))
+  }, [])
+
+  const quickJumpItems = useMemo(
+    () => [
+      ...NAV_ITEMS.map((n) => ({
+        id: n.id,
+        label: n.label,
+        icon: n.icon,
+        hint: 'View',
+        action: () => navigate(n.id),
+      })),
+      {
+        id: 'feedback',
+        label: 'Send Feedback',
+        icon: MessageSquarePlus,
+        hint: 'Action',
+        action: () => setFeedbackOpen(true),
+      },
+      {
+        id: 'toggle-theme',
+        label: theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode',
+        icon: theme === 'dark' ? Sun : Moon,
+        hint: 'Theme',
+        action: toggleTheme,
+      },
+    ],
+    [navigate, theme, toggleTheme]
+  )
+
+  const currentNav = NAV_ITEMS.find((n) => n.id === tab) || NAV_ITEMS[0]
+
+  const statusMeta =
+    healthStatus === 'ok'
+      ? {
+          label: 'API Online',
+          badge: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30',
+          dot: 'bg-emerald-400',
+        }
+      : healthStatus === 'degraded'
+      ? {
+          label: 'API Degraded',
+          badge: 'bg-amber-500/10 text-amber-300 border-amber-500/30',
+          dot: 'bg-amber-400',
+        }
+      : healthStatus === 'loading'
+      ? {
+          label: 'Checking API',
+          badge: 'bg-slate-800/70 text-slate-300 border-slate-700',
+          dot: 'bg-slate-400 animate-pulse',
+        }
+      : {
+          label: 'API Offline',
+          badge: 'bg-rose-500/10 text-rose-300 border-rose-500/30',
+          dot: 'bg-rose-400',
+        }
 
   return (
-    <div className="min-h-screen flex bg-slate-950 text-slate-100">
-      {toast && (
-        <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl bg-indigo-500 text-white text-xs font-semibold shadow-xl border border-indigo-400/50">
-          {toast}
-        </div>
-      )}
+    <div className="min-h-screen flex cm-shell overflow-x-hidden">
+      <a href="#main-content" className="cm-skip-link">
+        Skip to main content
+      </a>
 
       {sidebarOpen && (
         <div
+          aria-hidden="true"
           className="fixed inset-0 bg-black/60 z-30 lg:hidden"
-          onClick={() => setSidebarOpen(false)}
+          onClick={() => {
+            setSidebarOpen(false)
+            menuBtnRef.current?.focus()
+          }}
         />
       )}
 
       {/* Left Sidebar (Desktop collapsible + Mobile drawer) */}
       <aside
-        className={`fixed lg:sticky top-0 left-0 z-40 h-screen shrink-0 bg-slate-950/95 border-r border-slate-800/80 flex flex-col transition-all duration-200 ${
+        id="app-sidebar"
+        aria-label="Sidebar navigation"
+        className={`fixed lg:sticky top-0 left-0 z-40 h-screen shrink-0 cm-sidebar border-r flex flex-col transition-all duration-200 ${
           sidebarCollapsed ? 'lg:w-[74px]' : 'lg:w-60'
-        } w-60 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}
+        } w-64 max-w-[82vw] ${sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}
       >
-        <div className="p-4 border-b border-slate-800/80 flex items-center justify-between gap-2">
+        <div className="p-4 border-b border-slate-800/80 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-400 flex items-center justify-center shrink-0">
-              <Sparkles className="w-4.5 h-4.5 text-white" />
+              <Sparkles className="w-4.5 h-4.5 text-white" aria-hidden="true" />
             </div>
             {!sidebarCollapsed && (
               <div className="min-w-0">
@@ -257,24 +435,30 @@ export default function App() {
             )}
           </div>
           <button
-            className="lg:hidden text-slate-400 hover:text-white"
-            onClick={() => setSidebarOpen(false)}
+            ref={sidebarCloseBtnRef}
+            type="button"
+            aria-label="Close navigation menu"
+            className="lg:hidden p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+            onClick={() => {
+              setSidebarOpen(false)
+              menuBtnRef.current?.focus()
+            }}
           >
-            <X className="w-5 h-5" />
+            <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 
-        <nav className="flex-1 p-2.5 space-y-1">
+        <nav aria-label="Main modules" className="flex-1 p-2.5 space-y-1 overflow-y-auto">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon
             const active = tab === item.id
             return (
               <button
                 key={item.id}
-                onClick={() => {
-                  setTab(item.id)
-                  setSidebarOpen(false)
-                }}
+                type="button"
+                aria-current={active ? 'page' : undefined}
+                aria-label={sidebarCollapsed ? item.label : undefined}
+                onClick={() => navigate(item.id)}
                 title={sidebarCollapsed ? item.label : undefined}
                 className={`w-full flex items-center ${sidebarCollapsed ? 'lg:justify-center' : ''} gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition cursor-pointer ${
                   active
@@ -282,35 +466,65 @@ export default function App() {
                     : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900 border border-transparent'
                 }`}
               >
-                <Icon className="w-4 h-4 shrink-0" />
+                <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
                 {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
               </button>
             )
           })}
         </nav>
 
-        <div className="p-3 border-t border-slate-800/80 space-y-2 text-[11px]">
+        <div className="p-3 border-t border-slate-800/80 space-y-2 text-[11px] shrink-0">
+          <div className="flex lg:hidden flex-col gap-1 pb-2 border-b border-slate-800/80">
+            <button
+              type="button"
+              onClick={() => {
+                setSidebarOpen(false)
+                setQuickJumpOpen(true)
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs text-slate-300 hover:bg-slate-900 cursor-pointer"
+            >
+              <Search className="w-3.5 h-3.5" aria-hidden="true" /> Quick Jump
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSidebarOpen(false)
+                setFeedbackOpen(true)
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs text-slate-300 hover:bg-slate-900 cursor-pointer"
+            >
+              <MessageSquarePlus className="w-3.5 h-3.5" aria-hidden="true" /> Send Feedback
+            </button>
+          </div>
           <button
+            type="button"
             onClick={() => setSidebarCollapsed((v) => !v)}
             className="hidden lg:flex w-full items-center justify-center gap-2 py-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-900 transition cursor-pointer"
+            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           >
-            {sidebarCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+            {sidebarCollapsed ? (
+              <PanelLeftOpen className="w-4 h-4" aria-hidden="true" />
+            ) : (
+              <PanelLeftClose className="w-4 h-4" aria-hidden="true" />
+            )}
             {!sidebarCollapsed && <span>Collapse</span>}
           </button>
-          {!sidebarCollapsed && health?.status === 'ok' && (
+          {!sidebarCollapsed && (health?.status === 'ok' || health?.status === 'degraded') && (
             <div className="space-y-1 pt-1 px-1 text-slate-400">
               <div className="flex items-center gap-1.5">
-                <Cpu className="w-3.5 h-3.5 text-indigo-400" />
-                <span>{health.ai_provider === 'gemini' ? 'Gemini Live' : 'Smart AIML'}</span>
+                <Cpu className="w-3.5 h-3.5 text-indigo-400 shrink-0" aria-hidden="true" />
+                <span className="truncate">{health.ai_provider === 'gemini' ? 'Gemini Live' : 'Smart AIML'}</span>
               </div>
               <div className="flex items-center gap-1.5">
-                <Database className="w-3.5 h-3.5 text-cyan-400" />
-                <span className="uppercase">{health.db_provider}</span>
+                <Database className="w-3.5 h-3.5 text-cyan-400 shrink-0" aria-hidden="true" />
+                <span className="uppercase truncate">{health.db_provider || 'db'}</span>
               </div>
               <div className="flex items-center gap-1.5">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                <span>{health.rag_documents} docs / {health.rag_chunks}c</span>
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                <span className="truncate">
+                  {health.rag_documents ?? 0} docs / {health.rag_chunks ?? 0}c
+                </span>
               </div>
             </div>
           )}
@@ -319,61 +533,74 @@ export default function App() {
 
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-20 h-15 px-4 lg:px-6 border-b border-slate-800/80 bg-slate-950/80 backdrop-blur-md flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="sticky top-0 z-20 h-14 px-3 sm:px-4 lg:px-6 border-b cm-header backdrop-blur-md flex items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <button
-              className="lg:hidden p-2 rounded-lg bg-slate-900 border border-slate-800 text-slate-300"
+              ref={menuBtnRef}
+              type="button"
+              aria-label="Open navigation menu"
+              aria-expanded={sidebarOpen}
+              aria-controls="app-sidebar"
+              className="lg:hidden p-2 rounded-lg bg-slate-900 border border-slate-800 text-slate-300 shrink-0 cursor-pointer"
               onClick={() => setSidebarOpen(true)}
             >
-              <Menu className="w-5 h-5" />
+              <Menu className="w-5 h-5" aria-hidden="true" />
             </button>
-            <h2 className="text-base font-bold text-white leading-none truncate">{currentNav?.label}</h2>
+            <h2 className="text-sm sm:text-base font-bold text-white leading-none truncate">{currentNav.label}</h2>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
+              type="button"
               onClick={() => setQuickJumpOpen(true)}
               className="hidden sm:inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700/80 text-[11px] text-slate-400 hover:text-slate-100 cursor-pointer"
+              aria-label="Open quick jump command palette"
               title="Quick jump (Ctrl+K)"
             >
-              <Search className="w-3.5 h-3.5" />
+              <Search className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Jump</span>
               <kbd className="text-[10px] px-1 rounded bg-slate-800 border border-slate-700">Ctrl+K</kbd>
             </button>
 
             <button
+              type="button"
               onClick={() => setFeedbackOpen(true)}
               className="hidden sm:inline-flex p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 cursor-pointer"
               title="Send feedback"
               aria-label="Send feedback"
             >
-              <MessageSquarePlus className="w-4 h-4" />
+              <MessageSquarePlus className="w-4 h-4" aria-hidden="true" />
             </button>
 
             <button
-              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+              type="button"
+              onClick={toggleTheme}
               className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 cursor-pointer"
               title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-              aria-label="Toggle color theme"
+              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
             >
-              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              {theme === 'dark' ? (
+                <Sun className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <Moon className="w-4 h-4" aria-hidden="true" />
+              )}
             </button>
 
-            <span
-              className={`hidden md:inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-full border ${
-                health?.status === 'ok'
-                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
-                  : 'bg-rose-500/10 text-rose-300 border-rose-500/30'
-              }`}
+            <button
+              type="button"
+              onClick={refreshHealth}
+              title="Click to re-check backend status"
+              aria-label={`Backend status: ${statusMeta.label}. Click to re-check.`}
+              className={`hidden md:inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-full border cursor-pointer ${statusMeta.badge}`}
             >
-              <span className={`w-1.5 h-1.5 rounded-full ${health?.status === 'ok' ? 'bg-emerald-400' : 'bg-rose-400'}`} />
-              {health?.status === 'ok' ? 'API Online' : 'API Offline'}
-            </span>
+              <span className={`w-1.5 h-1.5 rounded-full ${statusMeta.dot}`} aria-hidden="true" />
+              {statusMeta.label}
+            </button>
 
             <ProfileMenu
               user={authUser || dashboard?.user}
               isAuthenticated={!!authUser}
-              onNavigate={setTab}
+              onNavigate={navigate}
               onOpenAuth={openAuth}
               onOpenProfile={() => setProfileModalOpen(true)}
               onSignOut={handleSignOut}
@@ -381,10 +608,19 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
+        <main id="main-content" className="flex-1 p-3 sm:p-4 lg:p-6 max-w-[1440px] w-full mx-auto min-w-0">
           <ErrorBoundary key={tab}>
             {tab === 'dashboard' && (
-              <DashboardView data={dashboard} onNavigate={setTab} onOpenProblem={openProblemInDsa} onOpenAuth={openAuth} />
+              <DashboardView
+                data={dashboard}
+                loading={dashboardLoading}
+                error={dashboardError}
+                theme={theme}
+                onRetry={() => refreshDashboard()}
+                onNavigate={navigate}
+                onOpenProblem={openProblemInDsa}
+                onOpenAuth={openAuth}
+              />
             )}
             {tab === 'assistant' && (
               <AssistantView
@@ -394,7 +630,7 @@ export default function App() {
                 theme={theme}
                 isAdmin={!!authUser?.is_admin}
                 onOpenInPlayground={openCodeInPlayground}
-                onRefreshDashboard={refreshDashboard}
+                onRefreshDashboard={() => refreshDashboard({ silent: true })}
               />
             )}
             {tab === 'dsa' && (
@@ -412,7 +648,7 @@ export default function App() {
                 theme={theme}
                 health={health}
                 onAskAI={askAI}
-                onRefreshDashboard={refreshDashboard}
+                onRefreshDashboard={() => refreshDashboard({ silent: true })}
               />
             )}
             {tab === 'quiz' && (
@@ -420,11 +656,11 @@ export default function App() {
                 recommendedDifficulty={dashboard?.recommendation?.adaptive_quiz_difficulty}
                 initialTopic={quizTopic}
                 quizHistory={dashboard?.quiz_results}
-                onRefreshDashboard={refreshDashboard}
+                onRefreshDashboard={() => refreshDashboard({ silent: true })}
               />
             )}
             {tab === 'interview' && (
-              <InterviewView onRefreshDashboard={refreshDashboard} />
+              <InterviewView onRefreshDashboard={() => refreshDashboard({ silent: true })} />
             )}
             {tab === 'roadmap' && (
               <RoadmapView
@@ -432,11 +668,11 @@ export default function App() {
                 onPracticeTopic={(t) => {
                   setDsaTopic(t || 'All')
                   setDsaProblemId('')
-                  setTab('dsa')
+                  navigate('dsa')
                 }}
                 onQuizTopic={(t) => {
                   setQuizTopic(t)
-                  setTab('quiz')
+                  navigate('quiz')
                 }}
               />
             )}
@@ -444,11 +680,18 @@ export default function App() {
               <SnippetsView
                 onOpenInPlayground={openCodeInPlayground}
                 onAskAI={askAI}
-                onRefreshDashboard={refreshDashboard}
+                onRefreshDashboard={() => refreshDashboard({ silent: true })}
               />
             )}
             {tab === 'analytics' && (
-              <AnalyticsView data={dashboard} onOpenProblem={openProblemInDsa} />
+              <AnalyticsView
+                data={dashboard}
+                loading={dashboardLoading}
+                error={dashboardError}
+                theme={theme}
+                onRetry={() => refreshDashboard()}
+                onOpenProblem={openProblemInDsa}
+              />
             )}
           </ErrorBoundary>
         </main>
@@ -476,5 +719,13 @@ export default function App() {
         onSelect={(item) => item.action()}
       />
     </div>
+  )
+}
+
+export default function App() {
+  return (
+    <ToastProvider>
+      <AppShell />
+    </ToastProvider>
   )
 }

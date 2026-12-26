@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import Editor from '@monaco-editor/react'
 import {
   Play,
@@ -15,8 +15,11 @@ import {
   Trash2,
   Terminal,
   Bookmark,
+  AlertTriangle,
 } from 'lucide-react'
 import { api } from '../api.js'
+import { downloadTextFile } from '../utils.js'
+import { useToast } from './ToastContext.jsx'
 
 const DEFAULT_PLAYGROUND = `# Welcome to CodeMentor AI Python Sandbox!
 # Try custom input below or select a DSA problem to run automated test cases.
@@ -35,8 +38,15 @@ export default function PlaygroundView({
   onAskAI,
   onRefreshDashboard,
 }) {
+  const toast = useToast()
   const [problems, setProblems] = useState([])
+  const [loadingProblems, setLoadingProblems] = useState(true)
+  const [problemsError, setProblemsError] = useState('')
   const [selectedProblemId, setSelectedProblemId] = useState(initialProblemId || '')
+  const [activeProblemDetail, setActiveProblemDetail] = useState(null)
+  const [loadingProblem, setLoadingProblem] = useState(false)
+  const [problemError, setProblemError] = useState('')
+
   const [code, setCode] = useState(() => {
     if (initialCode) return initialCode
     try {
@@ -50,36 +60,94 @@ export default function PlaygroundView({
   const [running, setRunning] = useState(false)
   const [output, setOutput] = useState(null)
   const [copied, setCopied] = useState(false)
-  const [savedMsg, setSavedMsg] = useState('')
+  const [saving, setSaving] = useState(false)
 
-  const saveSnippet = async () => {
-    if (!code.trim()) return
+  const problemReqRef = useRef(0)
+  const problemAbortRef = useRef(null)
+  const runInFlightRef = useRef(false)
+  const mountedRef = useRef(true)
+  const handleRunRef = useRef(null)
+
+  const fetchProblems = useCallback(async () => {
+    setLoadingProblems(true)
+    setProblemsError('')
     try {
-      await api.snippets.create({
-        title: activeProblem ? `${activeProblem.title} Solution` : 'Playground Snippet',
-        topic: activeProblem?.topic || 'Python',
-        code,
-        notes: output?.status ? `Last run: ${output.status}` : '',
-      })
-      setSavedMsg('Saved!')
-      setTimeout(() => setSavedMsg(''), 1800)
-      onRefreshDashboard?.()
-    } catch {
-      setSavedMsg('Error')
+      const r = await api.problems()
+      if (mountedRef.current) {
+        setProblems(Array.isArray(r?.problems) ? r.problems : [])
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setProblemsError(err?.message || 'Could not load DSA problem list.')
+      }
+    } finally {
+      if (mountedRef.current) setLoadingProblems(false)
     }
-  }
-
-  useEffect(() => {
-    api.problems().then((r) => setProblems(r.problems || [])).catch(() => {})
   }, [])
 
   useEffect(() => {
-    if (initialProblemId) loadProblem(initialProblemId)
-  }, [initialProblemId])
+    mountedRef.current = true
+    fetchProblems()
+    return () => {
+      mountedRef.current = false
+      problemAbortRef.current?.abort()
+    }
+  }, [fetchProblems])
+
+  const loadProblem = useCallback(async (pid) => {
+    const reqId = ++problemReqRef.current
+    problemAbortRef.current?.abort()
+
+    setSelectedProblemId(pid)
+    setOutput(null)
+    setProblemError('')
+
+    if (!pid) {
+      setActiveProblemDetail(null)
+      setLoadingProblem(false)
+      return
+    }
+
+    const ac = new AbortController()
+    problemAbortRef.current = ac
+    setLoadingProblem(true)
+
+    try {
+      const res = await api.problem(pid, { signal: ac.signal })
+      if (!mountedRef.current || reqId !== problemReqRef.current) return
+      if (res?.problem) {
+        setActiveProblemDetail(res.problem)
+        setCode(res.problem.starter_code || '')
+        setProblemError('')
+      } else {
+        setActiveProblemDetail(null)
+        setProblemError('Problem details were not found in the response.')
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError' || !mountedRef.current || reqId !== problemReqRef.current) return
+      setActiveProblemDetail(null)
+      setProblemError(err?.message || 'Failed to load problem details.')
+    } finally {
+      if (mountedRef.current && reqId === problemReqRef.current) {
+        setLoadingProblem(false)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (initialProblemId) {
+      loadProblem(initialProblemId)
+    }
+  }, [initialProblemId, loadProblem])
 
   useEffect(() => {
     if (initialCode && !initialProblemId) {
+      problemReqRef.current += 1
+      problemAbortRef.current?.abort()
       setSelectedProblemId('')
+      setActiveProblemDetail(null)
+      setProblemError('')
+      setLoadingProblem(false)
       setCode(initialCode)
       setOutput(null)
     }
@@ -95,35 +163,86 @@ export default function PlaygroundView({
     }
   }, [code, selectedProblemId])
 
-  const loadProblem = async (pid) => {
-    setSelectedProblemId(pid)
-    setOutput(null)
-    if (!pid) return
-    const res = await api.problem(pid)
-    if (res?.problem) setCode(res.problem.starter_code)
+  const activeProblem = activeProblemDetail || problems.find((p) => p.id === selectedProblemId) || null
+  const isHardIsolated = !!health?.sandbox_isolated
+
+  const saveSnippet = async () => {
+    if (!code.trim() || saving) {
+      if (!code.trim()) toast.warning('Write some Python code before saving a snippet.')
+      return
+    }
+    setSaving(true)
+    try {
+      await api.snippets.create({
+        title: activeProblem ? `${activeProblem.title} Solution` : 'Playground Snippet',
+        topic: activeProblem?.topic || 'Python',
+        code,
+        notes: output?.status ? `Last run: ${output.status}` : '',
+      })
+      toast.success('Snippet saved to your library.')
+      onRefreshDashboard?.()
+    } catch (err) {
+      toast.error(err?.message || 'Sign in to save snippets.')
+    } finally {
+      if (mountedRef.current) setSaving(false)
+    }
   }
 
   const copyCode = async () => {
+    if (!code.trim()) {
+      toast.warning('Editor is empty — nothing to copy.')
+      return
+    }
     try {
       await navigator.clipboard.writeText(code)
       setCopied(true)
-      setTimeout(() => setCopied(false), 1800)
+      toast.success('Code copied to clipboard.')
+      setTimeout(() => {
+        if (mountedRef.current) setCopied(false)
+      }, 1800)
     } catch {
-      // ignore
+      toast.error('Could not copy to clipboard.')
     }
   }
 
   const downloadCode = () => {
-    const blob = new Blob([code], { type: 'text/x-python;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = selectedProblemId ? `${selectedProblemId}.py` : 'playground.py'
-    a.click()
-    URL.revokeObjectURL(url)
+    if (!code.trim()) {
+      toast.warning('Editor is empty — nothing to download.')
+      return
+    }
+    const filename = selectedProblemId ? `${selectedProblemId}.py` : 'playground.py'
+    downloadTextFile(code, filename, 'text/x-python;charset=utf-8')
+    toast.success(`Downloaded ${filename}`)
   }
 
-  const handleRun = async () => {
+  const resetCode = () => {
+    if (activeProblem?.starter_code) {
+      setCode(activeProblem.starter_code)
+      setOutput(null)
+      toast.info(`Reset code to "${activeProblem.title}" starter template.`)
+    } else {
+      setCode(DEFAULT_PLAYGROUND)
+      setOutput(null)
+      toast.info('Reset editor to default Python snippet.')
+    }
+  }
+
+  const handleRun = useCallback(async () => {
+    if (running || runInFlightRef.current || loadingProblem) return
+    if (!code.trim()) {
+      toast.warning('Please enter Python code before running.')
+      setOutput({
+        status: 'Error',
+        stdout: '',
+        stderr: 'Editor is empty. Write Python code and try again.',
+        error_summary: 'Cannot run empty code.',
+        runtime_ms: 0,
+        sandbox_mode: health?.sandbox_mode || 'unknown',
+      })
+      return
+    }
+
+    runInFlightRef.current = true
     setRunning(true)
     try {
       const res = await api.runCode({
@@ -132,34 +251,81 @@ export default function PlaygroundView({
         language: 'python',
         problem_id: selectedProblemId || null,
       })
+      if (!mountedRef.current) return
       setOutput(res)
+      if (res?.status === 'Passed') {
+        toast.success(
+          typeof res.total === 'number'
+            ? `All ${res.passed}/${res.total} test cases passed!`
+            : 'Code executed successfully.'
+        )
+      } else if (res?.status === 'Timeout') {
+        toast.warning('Execution timed out.')
+      } else if (res?.status === 'Failed') {
+        toast.warning(`${res.passed ?? 0}/${res.total ?? 0} test cases passed.`)
+      } else if (res?.status === 'Error') {
+        toast.error(res.error_summary || 'Execution finished with errors.')
+      }
       if (selectedProblemId) onRefreshDashboard?.()
     } catch (e) {
-      setOutput({ status: 'Error', stderr: e.message, error_summary: e.message, stdout: '', runtime_ms: 0 })
+      if (!mountedRef.current) return
+      const msg = e?.message || 'Execution request failed.'
+      setOutput({
+        status: 'Error',
+        stderr: msg,
+        error_summary: msg,
+        stdout: '',
+        runtime_ms: 0,
+        sandbox_mode: health?.sandbox_mode || 'unknown',
+      })
+      toast.error(msg)
     } finally {
-      setRunning(false)
+      runInFlightRef.current = false
+      if (mountedRef.current) setRunning(false)
     }
-  }
+  }, [code, health?.sandbox_mode, loadingProblem, onRefreshDashboard, running, selectedProblemId, stdin, toast])
 
-  const activeProblem = problems.find((p) => p.id === selectedProblemId)
-  const isHardIsolated = !!health?.sandbox_isolated
+  useEffect(() => {
+    handleRunRef.current = handleRun
+  }, [handleRun])
+
+  const handleEditorMount = (editor, monaco) => {
+    if (!editor || !monaco?.KeyMod || !monaco?.KeyCode) return
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
+      handleRunRef.current?.()
+    })
+  }
 
   return (
     <div className="space-y-4">
-      <div className="glass-card rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
+      <div className="glass-card rounded-2xl p-3 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+          <label htmlFor="playground-problem-select" className="sr-only">
+            Select DSA problem or free sandbox mode
+          </label>
           <select
+            id="playground-problem-select"
             value={selectedProblemId}
+            disabled={loadingProblems}
             onChange={(e) => loadProblem(e.target.value)}
-            className="bg-slate-900 border border-slate-700 text-xs text-slate-100 rounded-xl px-3 py-2 outline-none focus:border-indigo-400"
+            className="w-full sm:w-auto max-w-full bg-slate-900 border border-slate-700 text-xs text-slate-100 rounded-xl px-3 py-2 outline-none focus:border-indigo-400 disabled:opacity-60"
           >
-            <option value="">Free Sandbox Mode (Custom Python)</option>
+            <option value="">
+              {loadingProblems ? 'Loading problems...' : 'Free Sandbox Mode (Custom Python)'}
+            </option>
             {problems.map((p) => (
               <option key={p.id} value={p.id}>
                 [{p.difficulty}] {p.title} ({p.topic})
               </option>
             ))}
           </select>
+
+          {loadingProblem && (
+            <span role="status" className="inline-flex items-center gap-1.5 text-[11px] text-indigo-300">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              Loading problem...
+            </span>
+          )}
 
           <span
             title={health?.sandbox_note || ''}
@@ -169,7 +335,11 @@ export default function PlaygroundView({
                 : 'text-amber-300 bg-amber-500/10 border-amber-500/25'
             }`}
           >
-            {isHardIsolated ? <ShieldCheck className="w-3.5 h-3.5" /> : <ShieldAlert className="w-3.5 h-3.5" />}
+            {isHardIsolated ? (
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            ) : (
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            )}
             {isHardIsolated ? `Isolated (${health?.sandbox_mode})` : 'Trusted Dev Only (Not Isolated)'}
           </span>
         </div>
@@ -177,6 +347,8 @@ export default function PlaygroundView({
         <div className="flex flex-wrap items-center gap-1.5">
           {!selectedProblemId && (
             <button
+              type="button"
+              aria-expanded={showStdin}
               onClick={() => setShowStdin((v) => !v)}
               className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-medium border cursor-pointer ${
                 showStdin
@@ -184,76 +356,154 @@ export default function PlaygroundView({
                   : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
               }`}
             >
-              <Terminal className="w-3.5 h-3.5" /> Stdin
+              <Terminal className="w-3.5 h-3.5" aria-hidden="true" /> Stdin
             </button>
           )}
           <button
+            type="button"
+            disabled={saving || !code.trim()}
             onClick={saveSnippet}
-            className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-amber-300 border border-slate-700 cursor-pointer"
             title="Save to Snippets"
+            aria-label="Save code to snippets"
           >
-            <Bookmark className="w-3.5 h-3.5" />
-            {savedMsg || 'Save'}
+            {saving ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Bookmark className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+            {saving ? 'Saving...' : 'Save'}
           </button>
           <button
+            type="button"
+            disabled={!code.trim()}
             onClick={copyCode}
-            className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 border border-slate-700 cursor-pointer"
             title="Copy code"
+            aria-label="Copy code to clipboard"
           >
-            {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+            {copied ? (
+              <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
           </button>
           <button
+            type="button"
+            disabled={!code.trim()}
             onClick={downloadCode}
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
+            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-300 border border-slate-700 cursor-pointer"
             title="Download .py"
+            aria-label="Download Python file"
           >
-            <Download className="w-3.5 h-3.5" />
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
           <button
-            onClick={() => setCode('')}
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-rose-300 border border-slate-700 cursor-pointer"
+            type="button"
+            disabled={!code}
+            onClick={() => {
+              setCode('')
+              setOutput(null)
+            }}
+            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-rose-300 border border-slate-700 cursor-pointer"
             title="Clear editor"
+            aria-label="Clear code editor"
           >
-            <Trash2 className="w-3.5 h-3.5" />
+            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
           <button
-            onClick={() => (activeProblem ? setCode(activeProblem.starter_code) : setCode(DEFAULT_PLAYGROUND))}
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
+            type="button"
+            disabled={loadingProblem}
+            onClick={resetCode}
+            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-300 border border-slate-700 cursor-pointer"
             title="Reset code"
+            aria-label="Reset editor code"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
+            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
           <button
+            type="button"
+            disabled={!code.trim()}
             onClick={() => onAskAI?.(code, 'debug', output?.stderr || '')}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-indigo-500/15 hover:bg-indigo-500/25 disabled:opacity-50 text-indigo-300 border border-indigo-500/30 cursor-pointer"
           >
-            <Sparkles className="w-3.5 h-3.5" />
+            <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
             Ask AI
           </button>
           <button
+            type="button"
             onClick={handleRun}
-            disabled={running}
+            disabled={running || loadingProblem}
+            aria-busy={running}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 cursor-pointer"
           >
-            {running ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
-            {selectedProblemId ? 'Run Tests' : 'Run'}
-            <span className="hidden sm:inline text-[10px] opacity-70">(Ctrl+↵)</span>
+            {running ? (
+              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Play className="w-4 h-4" aria-hidden="true" />
+            )}
+            {running ? 'Running...' : selectedProblemId ? 'Run Tests' : 'Run'}
+            <span className="hidden sm:inline text-[10px] opacity-75">(Ctrl+↵)</span>
           </button>
         </div>
       </div>
 
-      {activeProblem && (
-        <div className="glass-card rounded-2xl px-4 py-3 text-xs text-slate-300">
+      {problemsError && (
+        <div
+          role="alert"
+          className="glass-card rounded-2xl px-4 py-3 border border-rose-500/35 bg-rose-500/10 text-xs text-rose-200 flex flex-wrap items-center justify-between gap-2"
+        >
+          <span className="inline-flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>{problemsError}</span>
+          </span>
+          <button
+            type="button"
+            onClick={fetchProblems}
+            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {problemError && (
+        <div
+          role="alert"
+          className="glass-card rounded-2xl px-4 py-3 border border-rose-500/35 bg-rose-500/10 text-xs text-rose-200 flex flex-wrap items-center justify-between gap-2"
+        >
+          <span className="inline-flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>{problemError}</span>
+          </span>
+          {selectedProblemId && (
+            <button
+              type="button"
+              onClick={() => loadProblem(selectedProblemId)}
+              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 cursor-pointer"
+            >
+              Retry Load
+            </button>
+          )}
+        </div>
+      )}
+
+      {activeProblem && !problemError && (
+        <div className="glass-card rounded-2xl px-4 py-3 text-xs text-slate-300 leading-relaxed">
           <strong className="text-white">{activeProblem.title}:</strong> {activeProblem.description}
         </div>
       )}
 
       {showStdin && !selectedProblemId && (
         <div className="glass-card rounded-2xl p-3 space-y-1.5">
-          <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Custom Standard Input (fed to `input()`)
+          <label
+            htmlFor="playground-stdin"
+            className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 block"
+          >
+            Custom Standard Input (fed to <code>input()</code>)
           </label>
           <textarea
+            id="playground-stdin"
             rows={2}
             value={stdin}
             onChange={(e) => setStdin(e.target.value)}
@@ -265,9 +515,9 @@ export default function PlaygroundView({
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
         <div
-          className="xl:col-span-2 glass-card rounded-2xl overflow-hidden h-[340px] lg:h-[480px]"
+          className="xl:col-span-2 glass-card rounded-2xl overflow-hidden h-[320px] sm:h-[380px] lg:h-[480px] min-w-0"
           onKeyDown={(e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !running) {
+            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !running && !loadingProblem) {
               e.preventDefault()
               handleRun()
             }
@@ -279,6 +529,7 @@ export default function PlaygroundView({
             theme={theme === 'light' ? 'light' : 'vs-dark'}
             value={code}
             onChange={(v) => setCode(v || '')}
+            onMount={handleEditorMount}
             options={{
               fontSize: 14,
               minimap: { enabled: false },
@@ -290,16 +541,25 @@ export default function PlaygroundView({
         </div>
 
         {/* Output Panel */}
-        <div className="glass-card rounded-2xl p-4 flex flex-col max-h-[480px] overflow-y-auto space-y-3">
-          <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+        <section
+          aria-label="Execution output"
+          className="glass-card rounded-2xl p-4 flex flex-col max-h-[480px] overflow-y-auto space-y-3 min-w-0"
+        >
+          <div className="flex items-center justify-between border-b border-slate-800 pb-2 gap-2">
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
               Execution Output
             </span>
             <div className="flex items-center gap-2">
-              {output && (
+              {running && (
+                <span className="inline-flex items-center gap-1 text-[11px] text-indigo-300">
+                  <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" /> Executing
+                </span>
+              )}
+              {output && !running && (
                 <>
-                  <span className="text-[11px] text-slate-400">{output.runtime_ms}ms</span>
+                  <span className="text-[11px] text-slate-400 tabular-nums">{output.runtime_ms ?? 0}ms</span>
                   <button
+                    type="button"
                     onClick={() => setOutput(null)}
                     className="text-[11px] text-slate-500 hover:text-slate-200 cursor-pointer"
                   >
@@ -310,40 +570,63 @@ export default function PlaygroundView({
             </div>
           </div>
 
-          {!output ? (
-            <p className="text-xs text-slate-500 py-10 text-center">
-              Click <strong>Run</strong> (or press <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700">Ctrl+Enter</kbd>) to execute Python code.
+          {running && !output && (
+            <div role="status" className="py-10 text-center space-y-2 text-xs text-indigo-300">
+              <Loader2 className="w-5 h-5 animate-spin mx-auto" aria-hidden="true" />
+              <p>{selectedProblemId ? 'Running automated test cases...' : 'Running Python code...'}</p>
+            </div>
+          )}
+
+          {!output && !running && (
+            <p className="text-xs text-slate-400 py-10 text-center leading-relaxed">
+              Click <strong>{selectedProblemId ? 'Run Tests' : 'Run'}</strong> (or press{' '}
+              <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[11px]">Ctrl+Enter</kbd>)
+              to execute Python code.
             </p>
-          ) : (
+          )}
+
+          {output && (
             <>
               <div
-                className={`p-3 rounded-xl border text-xs font-semibold flex items-center justify-between ${
+                role="status"
+                className={`p-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 ${
                   output.status === 'Passed'
                     ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                    : output.status === 'Timeout'
+                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
                     : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
                 }`}
               >
                 <span className="inline-flex items-center gap-1.5">
-                  {output.status === 'Passed' ? <CheckCircle2 className="w-4 h-4" /> : <XCircle className="w-4 h-4" />}
+                  {output.status === 'Passed' ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  ) : output.status === 'Timeout' ? (
+                    <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <XCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  )}
                   {output.status}
                 </span>
                 {typeof output.total === 'number' && (
-                  <span>{output.passed}/{output.total} passed</span>
+                  <span className="tabular-nums">
+                    {output.passed}/{output.total} passed
+                  </span>
                 )}
               </div>
 
               {output.error_summary && (
-                <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200">
-                  <strong>Error:</strong> {output.error_summary}
+                <div role="alert" className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 leading-relaxed">
+                  <strong className="block mb-0.5 text-rose-300">Error Summary</strong>
+                  <span className="break-words">{output.error_summary}</span>
                 </div>
               )}
 
-              {output.results?.length > 0 && (
+              {Array.isArray(output.results) && output.results.length > 0 && (
                 <div className="space-y-2">
                   {output.results.map((tc) => (
                     <div
                       key={tc.index}
-                      className={`p-2.5 rounded-xl border text-xs font-mono ${
+                      className={`p-2.5 rounded-xl border text-xs font-mono space-y-0.5 ${
                         tc.passed
                           ? 'bg-emerald-500/5 border-emerald-500/20 text-emerald-200'
                           : 'bg-rose-500/5 border-rose-500/20 text-rose-200'
@@ -353,12 +636,12 @@ export default function PlaygroundView({
                         <span>Test Case #{tc.index}</span>
                         <span>{tc.passed ? 'PASS' : 'FAIL'}</span>
                       </div>
-                      <div className="text-slate-300">args: {JSON.stringify(tc.args)}</div>
-                      <div className="text-slate-300">expected: {JSON.stringify(tc.expected)}</div>
+                      <div className="text-slate-300 break-all">args: {JSON.stringify(tc.args)}</div>
+                      <div className="text-slate-300 break-all">expected: {JSON.stringify(tc.expected)}</div>
                       {tc.error ? (
-                        <div className="text-rose-300">error: {tc.error}</div>
+                        <div className="text-rose-300 break-all">error: {tc.error}</div>
                       ) : (
-                        <div>actual: {JSON.stringify(tc.actual)}</div>
+                        <div className="break-all">actual: {JSON.stringify(tc.actual)}</div>
                       )}
                     </div>
                   ))}
@@ -367,8 +650,8 @@ export default function PlaygroundView({
 
               {output.stdout && (
                 <div>
-                  <p className="text-[11px] text-slate-400 mb-1">STDOUT</p>
-                  <pre className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-emerald-200 whitespace-pre-wrap">
+                  <p className="text-[11px] font-semibold text-slate-400 mb-1">STDOUT</p>
+                  <pre className="p-3 rounded-xl cm-code-block border text-xs font-mono whitespace-pre-wrap break-words">
                     {output.stdout}
                   </pre>
                 </div>
@@ -376,15 +659,16 @@ export default function PlaygroundView({
 
               {output.stderr && (
                 <div>
-                  <p className="text-[11px] text-rose-300 mb-1">STDERR</p>
-                  <pre className="p-3 rounded-xl bg-rose-950/30 border border-rose-500/30 text-xs font-mono text-rose-200 whitespace-pre-wrap">
+                  <p className="text-[11px] font-semibold text-rose-300 mb-1">STDERR</p>
+                  <pre className="p-3 rounded-xl bg-rose-950/30 border border-rose-500/30 text-xs font-mono text-rose-200 whitespace-pre-wrap break-words">
                     {output.stderr}
                   </pre>
                   <button
+                    type="button"
                     onClick={() => onAskAI?.(code, 'debug', output.stderr)}
                     className="mt-2 w-full py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-200 text-xs font-medium cursor-pointer"
                   >
-                    Explain & Fix This Error with AI
+                    Explain &amp; Fix This Error with AI
                   </button>
                 </div>
               )}
@@ -396,11 +680,12 @@ export default function PlaygroundView({
               )}
 
               <p className="text-[10px] text-slate-500 pt-1 border-t border-slate-800">
-                Backend: {output.sandbox_mode}
+                Execution backend: {output.sandbox_mode || health?.sandbox_mode || 'unknown'}
+                {output.is_hard_isolated === true ? ' (isolated)' : ' (not isolated)'}
               </p>
             </>
           )}
-        </div>
+        </section>
       </div>
     </div>
   )
