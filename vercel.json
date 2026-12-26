@@ -24,10 +24,8 @@
     },
     "sandbox_runner": {
       "root": "sandbox_runner/",
-      "rewrites": [
-        { "source": "/health", "destination": "/api/health" },
-        { "source": "/run", "destination": "/api/run" }
-      ]
+      "framework": "express",
+      "entrypoint": "server.js"
     }
   },
   "rewrites": [
