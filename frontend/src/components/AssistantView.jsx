@@ -148,6 +148,7 @@ export default function AssistantView({
   const mountedRef = useRef(true)
   const prevUserIdRef = useRef(userId)
   const lastInitialCodeRef = useRef(initialCode || '')
+  const handleAnalyzeRef = useRef(null)
 
   const resetAnalysisSession = useCallback((announce = false) => {
     runReqRef.current += 1
@@ -390,6 +391,17 @@ export default function AssistantView({
         }
       }
     }
+  }
+
+  useEffect(() => {
+    handleAnalyzeRef.current = handleAnalyze
+  })
+
+  const handleEditorMount = (editor, monaco) => {
+    if (!editor || !monaco?.KeyMod || !monaco?.KeyCode) return
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
+      handleAnalyzeRef.current?.()
+    })
   }
 
   const handleKbFileChange = async (e) => {
@@ -937,6 +949,12 @@ export default function AssistantView({
                   setPrompt(e.target.value)
                   if (validationError) setValidationError('')
                 }}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                    e.preventDefault()
+                    handleAnalyze()
+                  }
+                }}
                 rows={8}
                 placeholder="Describe the Python function or algorithm you want to build..."
                 className="w-full flex-1 bg-slate-900 border border-slate-700 rounded-xl p-3 text-sm text-slate-100 outline-none focus:border-indigo-400 resize-none"
@@ -970,6 +988,7 @@ export default function AssistantView({
                 language="python"
                 theme={theme === 'light' ? 'light' : 'vs-dark'}
                 value={code}
+                onMount={handleEditorMount}
                 onChange={(v) => {
                   setCode(v || '')
                   if (validationError) setValidationError('')
@@ -1053,6 +1072,7 @@ export default function AssistantView({
                   <Sparkles className="w-4 h-4" aria-hidden="true" />
                 )}
                 {loading ? `Analyzing (${activeModeObj.label})...` : `Run Mentor (${activeModeObj.label})`}
+                {!loading && <span className="hidden sm:inline text-[10px] opacity-75">(Ctrl+↵)</span>}
               </button>
             </div>
           </div>

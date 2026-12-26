@@ -289,6 +289,59 @@ function DashboardView({
         </div>
       </section>
 
+      {/* First-Time Quick-Start Strip (shown when user has zero solved problems & zero quizzes) */}
+      {(stats.total_problems_solved ?? 0) === 0 && (stats.quizzes_completed ?? 0) === 0 && (
+        <section aria-label="Quick start guide" className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {[
+            {
+              step: 'Step 1',
+              title: 'Ask the AI Mentor',
+              desc: 'Paste Python code to explain, debug, optimize, or generate test cases.',
+              icon: Sparkles,
+              actionLabel: 'Open AI Workspace',
+              onClick: () => onNavigate?.('assistant'),
+            },
+            {
+              step: 'Step 2',
+              title: 'Solve Your First Problem',
+              desc: 'Walk through Two Sum with progressive hints, constraints, and Big-O.',
+              icon: Code2,
+              actionLabel: 'Start Two Sum',
+              onClick: () => onOpenProblem?.('two-sum'),
+            },
+            {
+              step: 'Step 3',
+              title: 'Take a Diagnostic Quiz',
+              desc: 'Answer a quick Python quiz to measure baseline topic mastery.',
+              icon: HelpCircle,
+              actionLabel: 'Launch Quiz',
+              onClick: () => onNavigate?.('quiz'),
+            },
+          ].map((item) => {
+            const Icon = item.icon
+            return (
+              <div key={item.step} className="glass-card rounded-2xl p-4 flex flex-col justify-between gap-3">
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-2 text-[11px] font-semibold text-indigo-300 uppercase tracking-wider">
+                    <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                    {item.step}
+                  </div>
+                  <h3 className="text-sm font-bold text-white">{item.title}</h3>
+                  <p className="text-xs text-slate-400 leading-relaxed">{item.desc}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={item.onClick}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-300 hover:text-indigo-200 cursor-pointer w-fit"
+                >
+                  {item.actionLabel} <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            )
+          })}
+        </section>
+      )}
+
       {/* KPIs */}
       <section aria-label="Key performance metrics" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {kpis.map((k) => {

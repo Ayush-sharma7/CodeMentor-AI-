@@ -24,6 +24,7 @@ import {
   Shield,
   AlertTriangle,
   RotateCcw,
+  Activity,
 } from 'lucide-react'
 import { api, authStorage } from './api.js'
 import { clearUserDrafts } from './draftStorage.js'
@@ -42,6 +43,7 @@ import ErrorBoundary from './components/ErrorBoundary.jsx'
 import QuickJumpModal from './components/QuickJumpModal.jsx'
 import OnboardingModal from './components/OnboardingModal.jsx'
 import LegalModal from './components/LegalModal.jsx'
+import AdminDiagnosticsModal from './components/AdminDiagnosticsModal.jsx'
 import { DashboardSkeleton } from './components/Skeleton.jsx'
 import { ToastProvider, useToast } from './components/ToastContext.jsx'
 
@@ -83,6 +85,7 @@ function AppShell() {
   const [feedbackOpen, setFeedbackOpen] = useState(false)
   const [legalOpen, setLegalOpen] = useState(false)
   const [onboardingOpen, setOnboardingOpen] = useState(false)
+  const [adminDiagOpen, setAdminDiagOpen] = useState(false)
   const [theme, setTheme] = useState(() => {
     try {
       return localStorage.getItem('cm_theme') === 'light' ? 'light' : 'dark'
@@ -421,6 +424,17 @@ function AppShell() {
         hint: 'Guide',
         action: () => setOnboardingOpen(true),
       },
+      ...(authUser?.is_admin
+        ? [
+            {
+              id: 'admin-diagnostics',
+              label: 'System Diagnostics (Admin)',
+              icon: Activity,
+              hint: 'Admin',
+              action: () => setAdminDiagOpen(true),
+            },
+          ]
+        : []),
       {
         id: 'privacy-terms',
         label: 'Privacy & Terms',
@@ -443,7 +457,7 @@ function AppShell() {
         action: toggleTheme,
       },
     ],
-    [navigate, theme, toggleTheme]
+    [authUser?.is_admin, navigate, theme, toggleTheme]
   )
 
   const currentNav = NAV_ITEMS.find((n) => n.id === tab) || NAV_ITEMS[0]
@@ -699,6 +713,7 @@ function AppShell() {
               onNavigate={navigate}
               onOpenAuth={openAuth}
               onOpenProfile={() => setProfileModalOpen(true)}
+              onOpenAdminDiagnostics={() => setAdminDiagOpen(true)}
               onSignOut={handleSignOut}
             />
           </div>
@@ -844,6 +859,9 @@ function AppShell() {
         onQuickAction={handleOnboardingAction}
       />
       <LegalModal open={legalOpen} onClose={() => setLegalOpen(false)} />
+      {authUser?.is_admin && (
+        <AdminDiagnosticsModal open={adminDiagOpen} onClose={() => setAdminDiagOpen(false)} />
+      )}
       <QuickJumpModal
         open={quickJumpOpen}
         items={quickJumpItems}

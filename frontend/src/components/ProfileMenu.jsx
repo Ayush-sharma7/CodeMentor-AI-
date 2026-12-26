@@ -10,6 +10,7 @@ import {
   UserPlus,
   Flame,
   Sparkles,
+  Activity,
 } from 'lucide-react'
 import { getInitials } from '../utils.js'
 
@@ -19,6 +20,7 @@ export default function ProfileMenu({
   onNavigate,
   onOpenAuth,
   onOpenProfile,
+  onOpenAdminDiagnostics,
   onSignOut,
 }) {
   const [open, setOpen] = useState(false)
@@ -158,6 +160,20 @@ export default function ProfileMenu({
                   <Settings className="w-4 h-4 text-slate-400" aria-hidden="true" />
                   Profile &amp; Preferences
                 </button>
+                {user?.is_admin && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpen(false)
+                      onOpenAdminDiagnostics?.()
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-cyan-200 hover:bg-cyan-500/10 transition cursor-pointer"
+                  >
+                    <Activity className="w-4 h-4 text-cyan-300" aria-hidden="true" />
+                    System Diagnostics
+                  </button>
+                )}
                 <button
                   type="button"
                   role="menuitem"

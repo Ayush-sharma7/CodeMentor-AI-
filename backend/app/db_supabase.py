@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import logging
+import re
+import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List
@@ -43,6 +47,13 @@ SECURITY_TABLES = (
 )
 
 
+HEALTH_CACHE_TTL_SECONDS = 30.0
+
+
+def _sanitize_search(query: str) -> str:
+    return re.sub(r"[*,()]", " ", (query or "").strip())
+
+
 class SupabaseDatabase:
     """Supabase PostgREST repository implementing the exact same contract as LocalDatabase."""
 
@@ -61,14 +72,23 @@ class SupabaseDatabase:
             "Content-Type": "application/json",
             "Prefer": "return=representation",
         }
+        self._local = threading.local()
+        self._health_cache_ts = 0.0
         self.seed_status: Dict[str, Any] = {"ok": False, "count": 0, "error": "not-run"}
         self.last_health: Dict[str, Any] = {"ok": False, "missing_tables": [], "checked_tables": 0}
-        self.health_check()
+        self.health_check(force=True)
         should_seed = SEED_PROBLEMS_ON_STARTUP if seed_on_init is None else seed_on_init
         if should_seed:
             self.seed_problems()
         else:
             self._check_seed_state()
+
+    def _get_session(self) -> requests.Session:
+        sess = getattr(self._local, "session", None)
+        if sess is None:
+            sess = requests.Session()
+            self._local.session = sess
+        return sess
 
     def _check_seed_state(self) -> None:
         try:
@@ -82,37 +102,55 @@ class SupabaseDatabase:
         except Exception as exc:
             self.seed_status = {"ok": False, "count": 0, "error": str(exc)[:200]}
 
-    def health_check(self) -> bool:
-        """Verify live PostgREST connectivity, all 9 app tables, 3 security tables, and required RPCs."""
+    def health_check(self, force: bool = False) -> bool:
+        """Verify live PostgREST connectivity, all 9 app tables, 4 security tables, and required RPCs."""
+        now_mono = time.monotonic()
+        if (
+            not force
+            and self.last_health.get("ok")
+            and (now_mono - self._health_cache_ts) < HEALTH_CACHE_TTL_SECONDS
+        ):
+            return True
+
         missing: List[str] = []
         missing_rpcs: List[str] = []
-        for tbl in REQUIRED_TABLES:
-            try:
-                self._req("GET", tbl, params={"select": "id", "limit": 1})
-            except Exception:
-                missing.append(tbl)
-        for tbl, pk_col in SECURITY_TABLES:
+
+        def _check_table(tbl: str, pk_col: str) -> str | None:
             try:
                 self._req("GET", tbl, params={"select": pk_col, "limit": 1})
+                return None
             except Exception:
-                missing.append(tbl)
-        # Validate internal RPC dependencies via read-only check_security_deps RPC
-        try:
-            deps = self._req("POST", "rpc/check_security_deps", json_body={})
-            if isinstance(deps, dict):
-                for rpc_name in (
-                    "increment_rate_limit",
-                    "delete_user_and_invalidate",
-                    "consume_once",
-                    "release_consumed",
-                    "record_ai_quota_usage",
-                    "reserve_ai_quota",
-                    "add_ai_quota_tokens",
-                ):
-                    if not deps.get(rpc_name):
-                        missing_rpcs.append(rpc_name)
-        except Exception:
-            missing_rpcs.append("check_security_deps")
+                return tbl
+
+        def _check_rpcs() -> List[str]:
+            bad: List[str] = []
+            try:
+                deps = self._req("POST", "rpc/check_security_deps", json_body={})
+                if isinstance(deps, dict):
+                    for rpc_name in (
+                        "increment_rate_limit",
+                        "delete_user_and_invalidate",
+                        "consume_once",
+                        "release_consumed",
+                        "record_ai_quota_usage",
+                        "reserve_ai_quota",
+                        "add_ai_quota_tokens",
+                    ):
+                        if not deps.get(rpc_name):
+                            bad.append(rpc_name)
+            except Exception:
+                bad.append("check_security_deps")
+            return bad
+
+        table_specs = [(t, "id") for t in REQUIRED_TABLES] + list(SECURITY_TABLES)
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            table_futures = [pool.submit(_check_table, tbl, col) for tbl, col in table_specs]
+            rpc_future = pool.submit(_check_rpcs)
+            for fut in table_futures:
+                err_tbl = fut.result()
+                if err_tbl:
+                    missing.append(err_tbl)
+            missing_rpcs = rpc_future.result()
 
         total_checked = len(REQUIRED_TABLES) + len(SECURITY_TABLES)
         ok = len(missing) == 0 and len(missing_rpcs) == 0
@@ -122,6 +160,7 @@ class SupabaseDatabase:
             "missing_tables": missing,
             "missing_rpcs": missing_rpcs,
         }
+        self._health_cache_ts = time.monotonic()
         if not ok:
             parts = []
             if missing:
@@ -135,7 +174,7 @@ class SupabaseDatabase:
         headers = dict(self.headers)
         if prefer:
             headers["Prefer"] = prefer
-        resp = requests.request(
+        resp = self._get_session().request(
             method,
             f"{self.base_url}/{table}",
             params=params,
@@ -450,8 +489,9 @@ class SupabaseDatabase:
 
     def get_ai_history(self, limit: int = 15, user_id: str = "demo-student", query: str = "") -> List[Dict[str, Any]]:
         params: Dict[str, Any] = {"user_id": f"eq.{_to_uuid(user_id)}", "order": "created_at.desc", "limit": limit, "select": "id,mode,language,provider,created_at,prompt_or_code"}
-        if query.strip():
-            params["prompt_or_code"] = f"ilike.*{query.strip()}*"
+        cleaned = _sanitize_search(query)
+        if cleaned:
+            params["prompt_or_code"] = f"ilike.*{cleaned}*"
         rows = self._req("GET", "ai_history", params=params) or []
         return [{"id": r["id"], "mode": r["mode"], "language": r["language"], "provider": r["provider"], "created_at": r["created_at"], "preview": (r.get("prompt_or_code") or "")[:180]} for r in rows]
 
@@ -480,9 +520,34 @@ class SupabaseDatabase:
         params: Dict[str, Any] = {"user_id": f"eq.{_to_uuid(user_id)}", "order": "is_favorite.desc,created_at.desc"}
         if favorites_only:
             params["is_favorite"] = "eq.true"
-        if query.strip():
-            params["title"] = f"ilike.*{query.strip()}*"
+        cleaned = _sanitize_search(query)
+        if cleaned:
+            params["title"] = f"ilike.*{cleaned}*"
         return self._req("GET", "saved_snippets", params=params) or []
+
+    def update_snippet(
+        self,
+        user_id: str,
+        snippet_id: str,
+        title: str | None = None,
+        code: str | None = None,
+        topic: str | None = None,
+        notes: str | None = None,
+    ) -> Dict[str, Any] | None:
+        patch: Dict[str, Any] = {}
+        if title is not None:
+            patch["title"] = title.strip()[:100] or "Untitled"
+        if code is not None:
+            patch["code"] = code[:20000]
+        if topic is not None:
+            patch["topic"] = topic.strip()[:40] or "General"
+        if notes is not None:
+            patch["notes"] = notes.strip()[:500]
+        if not patch:
+            rows = self._req("GET", "saved_snippets", params={"id": f"eq.{snippet_id}", "user_id": f"eq.{_to_uuid(user_id)}", "limit": 1}) or []
+            return rows[0] if rows else None
+        updated = self._req("PATCH", "saved_snippets", params={"id": f"eq.{snippet_id}", "user_id": f"eq.{_to_uuid(user_id)}"}, json_body=patch) or []
+        return updated[0] if updated else None
 
     def toggle_snippet_favorite(self, user_id: str, snippet_id: str) -> Dict[str, Any] | None:
         rows = self._req("GET", "saved_snippets", params={"id": f"eq.{snippet_id}", "user_id": f"eq.{_to_uuid(user_id)}", "limit": 1}) or []
@@ -540,21 +605,48 @@ class SupabaseDatabase:
             for o in range(days - 1, -1, -1)
         }
         since_iso = (today - timedelta(days=days - 1)).isoformat()
-        for tbl, field in (("submissions", "submissions"), ("quiz_results", "quizzes"), ("ai_history", "ai_sessions")):
-            rows = self._req("GET", tbl, params={"user_id": f"eq.{uid}", "created_at": f"gte.{since_iso}", "select": "created_at"}) or []
-            for r in rows:
-                d_key = str(r.get("created_at", ""))[:10]
-                if d_key in buckets:
-                    buckets[d_key][field] += 1
-                    buckets[d_key]["total"] += 1
+        specs = (("submissions", "submissions"), ("quiz_results", "quizzes"), ("ai_history", "ai_sessions"))
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            futs = [
+                (
+                    field,
+                    pool.submit(
+                        self._req,
+                        "GET",
+                        tbl,
+                        {"user_id": f"eq.{uid}", "created_at": f"gte.{since_iso}", "select": "created_at"},
+                    ),
+                )
+                for tbl, field in specs
+            ]
+            for field, fut in futs:
+                for r in fut.result() or []:
+                    d_key = str(r.get("created_at", ""))[:10]
+                    if d_key in buckets:
+                        buckets[d_key][field] += 1
+                        buckets[d_key]["total"] += 1
         return list(buckets.values())
 
     def get_dashboard_summary(self, user_id: str = "demo-student") -> Dict[str, Any]:
-        user = self.get_user(user_id)
-        progress = self.get_progress(user_id)
-        submissions = self.get_recent_submissions(limit=10, user_id=user_id)
-        quizzes = self.get_quiz_results(limit=20, user_id=user_id)
-        interviews = self.get_interview_history(limit=50, user_id=user_id)
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            f_user = pool.submit(self.get_user, user_id)
+            f_prog = pool.submit(self.get_progress, user_id)
+            f_subs = pool.submit(self.get_recent_submissions, 10, user_id)
+            f_quiz = pool.submit(self.get_quiz_results, 20, user_id)
+            f_int = pool.submit(self.get_interview_history, 50, user_id)
+            f_snip = pool.submit(self.list_snippets, user_id)
+            f_ai = pool.submit(self.get_ai_history, 50, user_id)
+            f_act = pool.submit(self.get_activity_chart, user_id, 7)
+
+            user = f_user.result()
+            progress = f_prog.result()
+            submissions = f_subs.result()
+            quizzes = f_quiz.result()
+            interviews = f_int.result()
+            snippets = f_snip.result()
+            ai_hist = f_ai.result()
+            activity_chart = f_act.result()
+
         interviews_completed = sum(1 for i in interviews if i.get("evaluated_at"))
         total_solved = sum(int(p["problems_solved"]) for p in progress)
         total_attempted = sum(int(p["problems_attempted"]) for p in progress)
@@ -575,15 +667,15 @@ class SupabaseDatabase:
                 "quizzes_completed": len(quizzes),
                 "quiz_accuracy": avg_quiz_accuracy,
                 "interviews_completed": interviews_completed,
-                "snippets_count": len(self.list_snippets(user_id=user_id)),
+                "snippets_count": len(snippets),
                 "overall_progress": overall_progress,
                 "current_streak": user.get("current_streak", 0),
                 "best_streak": user.get("best_streak", 0),
-                "ai_sessions": len(self.get_ai_history(limit=50, user_id=user_id)),
+                "ai_sessions": len(ai_hist),
             },
             "progress": progress,
             "recently_studied_topics": recently_studied,
-            "activity_chart": self.get_activity_chart(user_id=user_id),
+            "activity_chart": activity_chart,
             "recent_submissions": submissions,
             "quiz_results": quizzes[:10],
         }

@@ -11,6 +11,10 @@ import {
   Clock,
   Loader2,
   AlertTriangle,
+  Shuffle,
+  Copy,
+  Check,
+  X,
 } from 'lucide-react'
 import { api } from '../api.js'
 import { useToast } from './ToastContext.jsx'
@@ -36,6 +40,7 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
   const [showSolution, setShowSolution] = useState(false)
   const [loadingList, setLoadingList] = useState(true)
   const [loadError, setLoadError] = useState('')
+  const [copiedSol, setCopiedSol] = useState(false)
 
   const listReqRef = useRef(0)
   const detailReqRef = useRef(0)
@@ -149,6 +154,33 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
     }
   }
 
+  const pickRandomProblem = () => {
+    const pool = problems.filter((p) => p.user_status !== 'Passed')
+    const list = pool.length > 0 ? pool : problems
+    if (list.length === 0) {
+      toast.warning('No problems available to pick from.')
+      return
+    }
+    const chosen = list[Math.floor(Math.random() * list.length)]
+    openProblem(chosen.id)
+    toast.info(`Picked "${chosen.title}" (${chosen.difficulty}).`)
+  }
+
+  const copySolution = async () => {
+    const sol = detail?.problem?.solution_code
+    if (!sol) return
+    try {
+      await navigator.clipboard.writeText(sol)
+      setCopiedSol(true)
+      toast.success('Optimal solution copied to clipboard.')
+      setTimeout(() => {
+        if (mountedRef.current) setCopiedSol(false)
+      }, 1600)
+    } catch {
+      toast.error('Could not copy solution to clipboard.')
+    }
+  }
+
   return (
     <div className="space-y-5">
       {/* 11 DSA Topics Roadmap Grid */}
@@ -170,8 +202,21 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Keyword search (e.g., shortest path)"
-                className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-8 pr-3 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-400"
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-8 pr-7 py-1.5 text-xs text-slate-100 outline-none focus:border-indigo-400"
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  aria-label="Clear search query"
+                  onClick={() => {
+                    setSearchQuery('')
+                    setSearchResults(null)
+                  }}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
             </div>
             <button
               type="submit"
@@ -179,6 +224,16 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
               className="px-3 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 disabled:opacity-60 text-xs font-medium text-white cursor-pointer shrink-0"
             >
               {searching ? '...' : 'Find'}
+            </button>
+            <button
+              type="button"
+              onClick={pickRandomProblem}
+              disabled={loadingList || problems.length === 0}
+              title="Pick a random unsolved problem"
+              aria-label="Pick a random problem"
+              className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs text-slate-200 border border-slate-700 cursor-pointer shrink-0"
+            >
+              <Shuffle className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           </form>
         </div>
@@ -441,13 +496,23 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
                 </button>
                 {showSolution && (
                   <div className="mt-3 space-y-2">
-                    <div className="flex flex-wrap gap-2 text-xs">
-                      <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono">
-                        Time: {detail.problem.time_complexity}
-                      </span>
-                      <span className="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 font-mono">
-                        Space: {detail.problem.space_complexity}
-                      </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex flex-wrap gap-2">
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-mono">
+                          Time: {detail.problem.time_complexity}
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 font-mono">
+                          Space: {detail.problem.space_complexity}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={copySolution}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+                      >
+                        {copiedSol ? <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" /> : <Copy className="w-3.5 h-3.5" aria-hidden="true" />}
+                        {copiedSol ? 'Copied' : 'Copy Solution'}
+                      </button>
                     </div>
                     <p className="text-xs text-slate-300 whitespace-pre-wrap leading-relaxed">
                       {detail.problem.solution_explanation}

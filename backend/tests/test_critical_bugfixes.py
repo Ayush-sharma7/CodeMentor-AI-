@@ -184,7 +184,7 @@ class CriticalBugfixesTest(unittest.TestCase):
     # ── 6. Unauthorized access on protected endpoints ───────────────────────
     def test_protected_endpoints_reject_unauthenticated(self) -> None:
         self.assertEqual(self.client.get("/api/auth/me").status_code, 401)
-        self.assertEqual(self.client.patch("/api/auth/profile", json={"full_name": "X"}).status_code, 401)
+        self.assertEqual(self.client.patch("/api/auth/profile", json={"full_name": "Alice"}).status_code, 401)
         self.assertEqual(
             self.client.post("/api/auth/change-password", json={"current_password": "a", "new_password": "newpassword123"}).status_code,
             401,
@@ -280,7 +280,7 @@ class CriticalBugfixesTest(unittest.TestCase):
                 resp.json.return_value = []
             return resp
 
-        with patch.object(db_supabase_mod.requests, "request", side_effect=fake_request):
+        with patch.object(db_supabase_mod.requests.Session, "request", side_effect=fake_request):
             sdb = db_supabase_mod.SupabaseDatabase(url="https://example.supabase.co", service_key="svc-test")
             self.assertTrue(sdb.health_check())
 

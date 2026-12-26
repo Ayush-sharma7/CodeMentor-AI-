@@ -261,7 +261,7 @@ class FinalSecurityAuditTest(unittest.TestCase):
                 resp.json.return_value = []
             return resp
 
-        with patch.object(db_supabase_mod.requests, "request", side_effect=fake_request):
+        with patch.object(db_supabase_mod.requests.Session, "request", side_effect=fake_request):
             sdb = db_supabase_mod.SupabaseDatabase(url="https://example.supabase.co", service_key="svc-test")
             self.assertTrue(sdb.seed_status["ok"])
             with self.assertRaises(RuntimeError):
@@ -281,7 +281,7 @@ class FinalSecurityAuditTest(unittest.TestCase):
                 resp.json.return_value = []
             return resp
 
-        with patch.object(db_supabase_mod.requests, "request", side_effect=fake_missing):
+        with patch.object(db_supabase_mod.requests.Session, "request", side_effect=fake_missing):
             with self.assertRaises(RuntimeError) as ctx:
                 db_supabase_mod.SupabaseDatabase(url="https://example.supabase.co", service_key="svc-test")
             self.assertIn("feedback", str(ctx.exception))
@@ -310,8 +310,8 @@ class FinalSecurityAuditTest(unittest.TestCase):
         try:
             gen = self.client.post("/api/quiz/generate", json={"topic": "Arrays", "difficulty": "Beginner", "count": 3}).json()
             self.assertIn("quiz_token", gen)
-            # Simulate request landing on a completely fresh serverless worker
-            main_mod._GENERATED_QUIZ_CACHE.clear()
+            # Token is completely stateless (AES-256-GCM sealed); grades cleanly without server-side cache
+            self.assertFalse(hasattr(main_mod, "_GENERATED_QUIZ_CACHE"))
             sub = self.client.post(
                 "/api/quiz/submit",
                 headers=hdr,

@@ -276,6 +276,53 @@ class DatabaseAndCurriculumIntegrityTests(unittest.TestCase):
             self.assertEqual(res["http_status"], 503)
             self.assertFalse(res["is_hard_isolated"])
 
+    def test_update_snippet_and_supabase_health_ttl_cache(self) -> None:
+        from unittest.mock import MagicMock
+
+        from app import db_supabase as db_supa
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = LocalDatabase(db_path=Path(tmp) / "snip.db")
+            user = db.create_user("bob@example.com", "Bob", "StrongPass123!", "Beginner")
+            created = db.create_snippet(user["id"], "Old Title", "x = 1", "Arrays", "note1")
+            updated = db.update_snippet(user["id"], created["id"], title="New Title", code="x = 2", notes="note2")
+            self.assertIsNotNone(updated)
+            self.assertEqual(updated["title"], "New Title")
+            self.assertEqual(updated["code"], "x = 2")
+            self.assertEqual(updated["notes"], "note2")
+            self.assertIsNone(db.update_snippet("other-user", created["id"], title="Hijack"))
+
+        call_count = {"n": 0}
+
+        def fake_req(method, url, params=None, json=None, headers=None, timeout=None):
+            call_count["n"] += 1
+            resp = MagicMock()
+            resp.status_code = 200
+            if url.endswith("/rpc/check_security_deps"):
+                payload = {
+                    "increment_rate_limit": True,
+                    "delete_user_and_invalidate": True,
+                    "consume_once": True,
+                    "release_consumed": True,
+                    "record_ai_quota_usage": True,
+                    "reserve_ai_quota": True,
+                    "add_ai_quota_tokens": True,
+                }
+                resp.text = str(payload)
+                resp.json.return_value = payload
+            else:
+                resp.text = '[{"id":"two-sum"}]'
+                resp.json.return_value = [{"id": "two-sum"}]
+            return resp
+
+        with patch.object(db_supa.requests.Session, "request", side_effect=fake_req):
+            sdb = db_supa.SupabaseDatabase(url="https://example.supabase.co", service_key="svc-test", seed_on_init=False)
+            initial_calls = call_count["n"]
+            self.assertTrue(sdb.health_check())
+            self.assertEqual(call_count["n"], initial_calls)
+            self.assertTrue(sdb.health_check(force=True))
+            self.assertGreater(call_count["n"], initial_calls)
+
 
 if __name__ == "__main__":
     unittest.main()

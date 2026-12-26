@@ -299,7 +299,7 @@ class SecurityP1P2Test(unittest.TestCase):
                 resp.json.return_value = []
             return resp
 
-        with patch.object(db_supa.requests, "request", side_effect=fake_req):
+        with patch.object(db_supa.requests.Session, "request", side_effect=fake_req):
             sdb = db_supa.SupabaseDatabase(
                 url="https://example.supabase.co",
                 service_key="svc-test",
@@ -366,7 +366,7 @@ class SecurityP1P2Test(unittest.TestCase):
                 resp.json.return_value = []
             return resp
 
-        with patch.object(db_supa.requests, "request", side_effect=fake_missing_sec):
+        with patch.object(db_supa.requests.Session, "request", side_effect=fake_missing_sec):
             with self.assertRaises(RuntimeError) as ctx:
                 db_supa.SupabaseDatabase(url="https://example.supabase.co", service_key="svc-test", seed_on_init=False)
             self.assertIn("rate_limit_counters", str(ctx.exception))
@@ -400,7 +400,7 @@ class SecurityP1P2Test(unittest.TestCase):
                 resp.json.return_value = True
             return resp
 
-        with patch.object(db_supa.requests, "request", side_effect=fake_full):
+        with patch.object(db_supa.requests.Session, "request", side_effect=fake_full):
             sdb = db_supa.SupabaseDatabase(url="https://example.supabase.co", service_key="svc-test", seed_on_init=False)
             self.assertEqual(sdb.last_health["checked_tables"], 13)
             self.assertTrue(sdb.seed_status["ok"])

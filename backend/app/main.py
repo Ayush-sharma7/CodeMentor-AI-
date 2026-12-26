@@ -170,6 +170,13 @@ class SnippetCreateRequest(BaseModel):
     is_favorite: bool = False
 
 
+class SnippetUpdateRequest(BaseModel):
+    title: Optional[str] = Field(None, min_length=1, max_length=100)
+    code: Optional[str] = Field(None, min_length=1, max_length=MAX_CODE_CHARS)
+    topic: Optional[str] = Field(None, max_length=40)
+    notes: Optional[str] = Field(None, max_length=500)
+
+
 class FeedbackRequest(BaseModel):
     category: str = Field("suggestion", pattern="^(suggestion|bug|praise)$")
     rating: int = Field(5, ge=1, le=5)
@@ -522,7 +529,7 @@ def health_diagnostics(
     sb = get_sandbox_info()
     db_healthy = True
     try:
-        db.health_check()
+        db.health_check(force=True)
     except Exception:
         db_healthy = False
         metrics.record_db_error()
@@ -796,6 +803,26 @@ def create_snippet(
         is_favorite=req.is_favorite,
     )
     return {"snippet": snippet}
+
+
+@app.patch("/api/snippets/{snippet_id}")
+def update_snippet(
+    snippet_id: str,
+    req: SnippetUpdateRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    user_id = _require_user_id(authorization)
+    updated = db.update_snippet(
+        user_id=user_id,
+        snippet_id=snippet_id,
+        title=req.title,
+        code=req.code,
+        topic=req.topic,
+        notes=req.notes,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="Snippet not found.")
+    return {"snippet": updated}
 
 
 @app.patch("/api/snippets/{snippet_id}/favorite")

@@ -12,6 +12,7 @@ import {
   Sparkles,
   X,
   Loader2,
+  Pencil,
 } from 'lucide-react'
 import { api } from '../api.js'
 import { downloadTextFile } from '../utils.js'
@@ -28,6 +29,7 @@ export default function SnippetsView({ onOpenInPlayground, onAskAI, onRefreshDas
   const [busyId, setBusyId] = useState(null)
   const [copiedId, setCopiedId] = useState(null)
   const [creating, setCreating] = useState(false)
+  const [editingId, setEditingId] = useState(null)
   const [title, setTitle] = useState('')
   const [topic, setTopic] = useState('Arrays')
   const [notes, setNotes] = useState('')
@@ -61,23 +63,48 @@ export default function SnippetsView({ onOpenInPlayground, onAskAI, onRefreshDas
     }
   }, [load])
 
+  const openCreateForm = () => {
+    setEditingId(null)
+    setTitle('')
+    setTopic('Arrays')
+    setNotes('')
+    setCode('')
+    setCreating(true)
+  }
+
+  const openEditForm = (s) => {
+    setEditingId(s.id)
+    setTitle(s.title || '')
+    setTopic(s.topic || 'General')
+    setNotes(s.notes || '')
+    setCode(s.code || '')
+    setCreating(true)
+  }
+
   const handleCreate = async (e) => {
     e.preventDefault()
     if (!title.trim() || !code.trim() || saving) return
     setError('')
     setSaving(true)
     try {
-      await api.snippets.create({
+      const payload = {
         title: title.trim(),
         topic: topic.trim() || 'General',
         code,
         notes: notes.trim(),
-      })
+      }
+      if (editingId) {
+        await api.snippets.update(editingId, payload)
+        toast.success('Snippet updated.')
+      } else {
+        await api.snippets.create(payload)
+        toast.success('Snippet saved.')
+      }
+      setEditingId(null)
       setTitle('')
       setNotes('')
       setCode('')
       setCreating(false)
-      toast.success('Snippet saved.')
       await load(query, favOnly)
       onRefreshDashboard?.()
     } catch (err) {
@@ -191,7 +218,7 @@ export default function SnippetsView({ onOpenInPlayground, onAskAI, onRefreshDas
 
         <button
           type="button"
-          onClick={() => setCreating(true)}
+          onClick={openCreateForm}
           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-semibold cursor-pointer shrink-0"
         >
           <Plus className="w-4 h-4" aria-hidden="true" /> New Snippet
@@ -207,11 +234,16 @@ export default function SnippetsView({ onOpenInPlayground, onAskAI, onRefreshDas
       {creating && (
         <form onSubmit={handleCreate} className="glass-card rounded-2xl p-5 space-y-3 border-indigo-500/30">
           <div className="flex justify-between items-center">
-            <h3 className="text-sm font-bold text-white">Save New Python Snippet</h3>
+            <h3 className="text-sm font-bold text-white">
+              {editingId ? 'Edit Python Snippet' : 'Save New Python Snippet'}
+            </h3>
             <button
               type="button"
-              onClick={() => setCreating(false)}
-              aria-label="Close new snippet form"
+              onClick={() => {
+                setCreating(false)
+                setEditingId(null)
+              }}
+              aria-label="Close snippet form"
               className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
             >
               <X className="w-4 h-4" aria-hidden="true" />
@@ -273,7 +305,10 @@ export default function SnippetsView({ onOpenInPlayground, onAskAI, onRefreshDas
           <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={() => setCreating(false)}
+              onClick={() => {
+                setCreating(false)
+                setEditingId(null)
+              }}
               className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 cursor-pointer"
             >
               Cancel
@@ -284,7 +319,7 @@ export default function SnippetsView({ onOpenInPlayground, onAskAI, onRefreshDas
               className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 disabled:opacity-60 text-xs font-semibold text-white cursor-pointer"
             >
               {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
-              {saving ? 'Saving...' : 'Save Snippet'}
+              {saving ? 'Saving...' : editingId ? 'Update Snippet' : 'Save Snippet'}
             </button>
           </div>
         </form>
@@ -323,6 +358,15 @@ export default function SnippetsView({ onOpenInPlayground, onAskAI, onRefreshDas
                     title="Favorite"
                   >
                     <Star className={`w-4 h-4 ${s.is_favorite ? 'fill-amber-400' : ''}`} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openEditForm(s)}
+                    className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-800 hover:text-indigo-300 cursor-pointer"
+                    aria-label={`Edit ${s.title}`}
+                    title="Edit"
+                  >
+                    <Pencil className="w-4 h-4" aria-hidden="true" />
                   </button>
                   <button
                     type="button"

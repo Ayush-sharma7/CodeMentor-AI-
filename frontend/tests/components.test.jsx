@@ -929,4 +929,42 @@ describe('AI unavailable badges', () => {
     await waitFor(() => expect(screen.getByText('Execution Disabled (No Sandbox)')).toBeInTheDocument())
     expect(screen.getByText(/Live Python code execution is safely disabled in production/i)).toBeInTheDocument()
   })
+
+  it('shows Quick-Start strip on Dashboard when learner has 0 solved problems and 0 quizzes', () => {
+    render(
+      <ToastProvider>
+        <DashboardView
+          data={{
+            is_authenticated: true,
+            user: { full_name: 'New User', skill_level: 'Beginner', current_streak: 0, best_streak: 0 },
+            stats: {
+              total_problems_solved: 0,
+              total_problems_attempted: 0,
+              coding_accuracy: 0,
+              quizzes_completed: 0,
+              quiz_accuracy: 0,
+              current_streak: 0,
+              best_streak: 0,
+              overall_progress: 0,
+              ai_sessions: 0,
+              snippets_count: 0,
+            },
+            progress: [],
+            recently_studied_topics: [],
+            activity_chart: [],
+            recent_submissions: [],
+            recommendation: { recommended_topic: 'Arrays', recommended_reason: 'Start here.' },
+            ai_history: [],
+          }}
+          theme="dark"
+          onNavigate={vi.fn()}
+          onOpenProblem={vi.fn()}
+          onOpenAuth={vi.fn()}
+        />
+      </ToastProvider>
+    )
+    expect(screen.getByText('Ask the AI Mentor')).toBeInTheDocument()
+    expect(screen.getByText('Solve Your First Problem')).toBeInTheDocument()
+    expect(screen.getByText('Take a Diagnostic Quiz')).toBeInTheDocument()
+  })
 })

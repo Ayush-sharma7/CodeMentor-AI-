@@ -305,6 +305,8 @@ export const api = {
     },
     create: (payload) =>
       request('/snippets', { method: 'POST', body: JSON.stringify(payload) }),
+    update: (id, payload) =>
+      request(`/snippets/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
     toggleFavorite: (id) =>
       request(`/snippets/${id}/favorite`, { method: 'PATCH' }),
     remove: (id) =>
@@ -370,6 +372,10 @@ export const api = {
   knowledge: (options = {}) => request('/knowledge', options),
   addKnowledge: (filename, content) =>
     request('/knowledge', { method: 'POST', body: JSON.stringify({ filename, content }) }),
+  admin: {
+    diagnostics: (options = {}) => request('/health/diagnostics', { timeoutMs: 15000, ...options }),
+    metrics: (options = {}) => request('/metrics', { timeoutMs: 10000, ...options }),
+  },
   auth: {
     signup: (payload) =>
       request('/auth/signup', { method: 'POST', body: JSON.stringify(payload) }),

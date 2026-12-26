@@ -41,7 +41,7 @@ class LocalDatabase:
         finally:
             conn.close()
 
-    def health_check(self) -> bool:
+    def health_check(self, force: bool = False) -> bool:
         with self._connect() as conn:
             conn.execute("SELECT 1").fetchone()
         return True
@@ -880,6 +880,34 @@ class LocalDatabase:
             conn.execute("UPDATE saved_snippets SET is_favorite = ? WHERE id = ?", (new_val, snippet_id))
             d = dict(row)
             d["is_favorite"] = bool(new_val)
+            return d
+
+    def update_snippet(
+        self,
+        user_id: str,
+        snippet_id: str,
+        title: str | None = None,
+        code: str | None = None,
+        topic: str | None = None,
+        notes: str | None = None,
+    ) -> Dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM saved_snippets WHERE id = ? AND user_id = ?",
+                (snippet_id, user_id),
+            ).fetchone()
+            if not row:
+                return None
+            new_title = title.strip()[:100] or row["title"] if title is not None else row["title"]
+            new_code = code[:20000] if code is not None else row["code"]
+            new_topic = topic.strip()[:40] or "General" if topic is not None else row["topic"]
+            new_notes = notes.strip()[:500] if notes is not None else row["notes"]
+            conn.execute(
+                "UPDATE saved_snippets SET title = ?, topic = ?, code = ?, notes = ? WHERE id = ? AND user_id = ?",
+                (new_title, new_topic, new_code, new_notes, snippet_id, user_id),
+            )
+            d = dict(row)
+            d.update({"title": new_title, "topic": new_topic, "code": new_code, "notes": new_notes, "is_favorite": bool(row["is_favorite"])})
             return d
 
     def delete_snippet(self, user_id: str, snippet_id: str) -> bool:
