@@ -133,12 +133,16 @@ export default function FeedbackModal({ open, onClose }) {
                 id="feedback-message"
                 required
                 minLength={3}
+                maxLength={2000}
                 rows={4}
                 value={message}
                 onChange={(e) => setMessage(e.target.value)}
                 placeholder="Tell us what's working well or what to improve..."
                 className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-xs text-white outline-none focus:border-indigo-400"
               />
+              <p className="text-[10px] text-slate-400 text-right mt-1 tabular-nums">
+                {message.length}/2000
+              </p>
             </div>
 
             {error && (

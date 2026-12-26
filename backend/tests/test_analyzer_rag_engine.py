@@ -13,8 +13,10 @@ if str(BACKEND_DIR) not in sys.path:
 from app.ai_engine import AIMentorEngine, _build_code_diff, _detect_nlp_intent  # noqa: E402
 from app.analyzer import analyze_code  # noqa: E402
 from app.config import KNOWLEDGE_BASE_DIR  # noqa: E402
+from app.db import LocalDatabase  # noqa: E402
+from app.dsa_data import DSA_PROBLEMS, DSA_TOPICS  # noqa: E402
 from app.rag import LocalRAGEngine  # noqa: E402
-from app.sandbox import execute_python  # noqa: E402
+from app.sandbox import execute_python, run_test_cases  # noqa: E402
 
 
 class AnalyzerComplexityTests(unittest.TestCase):
@@ -211,6 +213,44 @@ class SandboxSafetyTests(unittest.TestCase):
     def test_truncates_excessive_output(self) -> None:
         res = execute_python("for _ in range(5000):\n    print('A' * 50)")
         self.assertIn("truncated", res["stdout"].lower())
+
+
+class DatabaseAndCurriculumIntegrityTests(unittest.TestCase):
+    def test_delete_user_anonymizes_feedback_and_quiz_avg_uses_all_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "integrity.db"
+            db = LocalDatabase(db_path=db_path)
+            user = db.create_user("alice@example.com", "Alice", "StrongPass123!", "Beginner")
+            uid = user["id"]
+
+            # Insert 25 quizzes: first 5 scored 0%, latest 20 scored 100% -> true average MUST be 80.0% (not 100.0%)
+            for i in range(25):
+                score = 0 if i < 5 else 1
+                db.record_quiz_result("Arrays", "Beginner", score, 1, [], user_id=uid)
+
+            summary = db.get_dashboard_summary(user_id=uid)
+            self.assertEqual(summary["stats"]["quizzes_completed"], 25)
+            self.assertEqual(summary["stats"]["quiz_accuracy"], 80.0)
+
+            db.record_feedback(user_id=uid, category="suggestion", rating=5, message="Helpful app")
+            db.delete_user(uid)
+            with db._connect() as conn:
+                fb_row = conn.execute("SELECT user_id FROM feedback LIMIT 1").fetchone()
+                self.assertIsNotNone(fb_row)
+                self.assertIsNone(fb_row["user_id"])
+
+    def test_demo_submissions_and_problems_use_canonical_topics_and_pass(self) -> None:
+        canonical = {t["name"] for t in DSA_TOPICS}
+        with tempfile.TemporaryDirectory() as tmp:
+            db = LocalDatabase(db_path=Path(tmp) / "seed.db")
+            subs = db.get_recent_submissions(limit=20, user_id="demo-student")
+            self.assertGreaterEqual(len(subs), 1)
+            for s in subs:
+                self.assertIn(s["topic"], canonical, f"Non-canonical demo topic: {s['topic']}")
+        for p in DSA_PROBLEMS:
+            self.assertIn(p["topic"], canonical)
+            res = run_test_cases(p["solution_code"], p["test_cases"])
+            self.assertEqual(res["status"], "Passed", f"Reference solution failed: {p['id']}")
 
 
 if __name__ == "__main__":

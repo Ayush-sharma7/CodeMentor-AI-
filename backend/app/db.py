@@ -195,6 +195,12 @@ class LocalDatabase:
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (subject, usage_date)
                 );
+
+                CREATE INDEX IF NOT EXISTS idx_submissions_user_created ON submissions(user_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_quiz_results_user_created ON quiz_results(user_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_ai_history_user_created ON ai_history(user_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_interview_user_created ON interview_sessions(user_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_snippets_user_created ON saved_snippets(user_id, created_at DESC);
                 """
             )
             # Safe migration for existing SQLite databases created before auth fields
@@ -298,10 +304,10 @@ class LocalDatabase:
                 )
 
             starter_subs = [
-                ("binary-search", "Binary Search", "Arrays", "Passed", 3, 3, 42.1, 1),
-                ("two-sum", "Two Sum", "HashMap", "Passed", 3, 3, 38.4, 2),
-                ("longest-unique-substring", "Longest Substring Without Repeating Characters", "Sliding Window", "Failed", 2, 4, 51.0, 3),
-                ("valid-parentheses", "Valid Parentheses", "Stack and Queue", "Passed", 4, 4, 35.2, 4),
+                ("binary-search", "Binary Search", "Searching", "Passed", 3, 3, 42.1, 1),
+                ("two-sum", "Two Sum", "Arrays", "Passed", 3, 3, 38.4, 2),
+                ("longest-unique-substring", "Longest Substring Without Repeating Characters", "Strings", "Failed", 2, 4, 51.0, 3),
+                ("valid-parentheses", "Valid Parentheses", "Stacks", "Passed", 4, 4, 35.2, 4),
                 ("coin-change", "Coin Change (Min Coins)", "Dynamic Programming", "Error", 0, 3, 48.6, 5),
             ]
             for pid, title, topic, status, passed, total, rt, days_ago in starter_subs:
@@ -401,7 +407,7 @@ class LocalDatabase:
                     now.isoformat(),
                 ),
             )
-            # Initialize all 10 DSA topics at 0% for the new learner
+            # Initialize all 11 DSA topics at 0% for the new learner
             for topic in DSA_TOPICS:
                 conn.execute(
                     """
@@ -436,14 +442,14 @@ class LocalDatabase:
             row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
             if not row:
                 raise ValueError("User not found.")
-            new_name = (full_name.strip() if full_name is not None else row["full_name"]) or row["full_name"]
+            new_name = (full_name.strip()[:80] if full_name is not None else row["full_name"]) or row["full_name"]
             new_level = (
                 skill_level
                 if (skill_level in ("Beginner", "Intermediate", "Advanced"))
                 else row["skill_level"]
             )
             new_goal = goal.strip()[:160] if goal is not None else (row["goal"] or "")
-            new_bio = bio.strip()[:300] if bio is not None else (row["bio"] or "")
+            new_bio = bio.strip()[:500] if bio is not None else (row["bio"] or "")
             conn.execute(
                 "UPDATE users SET full_name = ?, skill_level = ?, goal = ?, bio = ? WHERE id = ?",
                 (new_name, new_level, new_goal, new_bio, user_id),
@@ -475,6 +481,7 @@ class LocalDatabase:
             conn.execute("DELETE FROM ai_history WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM interview_sessions WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM saved_snippets WHERE user_id = ?", (user_id,))
+            conn.execute("UPDATE feedback SET user_id = NULL WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
             conn.commit()
 
@@ -936,17 +943,20 @@ class LocalDatabase:
         total_solved = sum(p["problems_solved"] for p in progress)
         total_attempted = sum(p["problems_attempted"] for p in progress)
         coding_accuracy = round((total_solved / total_attempted) * 100.0, 1) if total_attempted else 0.0
-        avg_quiz_accuracy = round(sum(q["accuracy"] for q in quizzes) / len(quizzes), 1) if quizzes else 0.0
         overall_progress = round(sum(p["mastery_score"] for p in progress) / len(progress), 1) if progress else 0.0
         recently_studied = sorted(
             [p for p in progress if p["problems_attempted"] > 0 or p["quiz_accuracy"] > 0],
-            key=lambda x: x["last_practiced_at"],
+            key=lambda x: x.get("last_practiced_at") or "",
             reverse=True,
         )[:4]
 
         with self._connect() as conn:
             ai_count = conn.execute("SELECT COUNT(*) FROM ai_history WHERE user_id = ?", (user_id,)).fetchone()[0]
-            quiz_count = conn.execute("SELECT COUNT(*) FROM quiz_results WHERE user_id = ?", (user_id,)).fetchone()[0]
+            quiz_count, quiz_avg_raw = conn.execute(
+                "SELECT COUNT(*), AVG(accuracy) FROM quiz_results WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+            avg_quiz_accuracy = round(float(quiz_avg_raw), 1) if quiz_avg_raw is not None else 0.0
             interview_count = conn.execute(
                 "SELECT COUNT(*) FROM interview_sessions WHERE user_id = ? AND evaluated_at IS NOT NULL",
                 (user_id,),

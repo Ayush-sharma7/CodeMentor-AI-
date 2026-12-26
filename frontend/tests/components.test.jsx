@@ -219,7 +219,7 @@ describe('App routing, independent dashboard/health loading, and theme switching
 
     fireEvent.click(screen.getByRole('button', { name: 'AI Workspace' }))
     await waitFor(() => expect(window.location.pathname).toBe('/assistant'))
-    expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-theme', 'vs-dark')
+    await waitFor(() => expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-theme', 'vs-dark'))
 
     // Theme toggle switches html class and Monaco theme
     fireEvent.click(screen.getByRole('button', { name: /Switch to light mode/i }))

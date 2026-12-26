@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   LayoutDashboard,
   Sparkles,
@@ -32,14 +32,6 @@ import {
   parseProblemFromLocation,
 } from './utils.js'
 import DashboardView from './components/DashboardView.jsx'
-import AssistantView from './components/AssistantView.jsx'
-import DsaLearningView from './components/DsaLearningView.jsx'
-import PlaygroundView from './components/PlaygroundView.jsx'
-import QuizView from './components/QuizView.jsx'
-import AnalyticsView from './components/AnalyticsView.jsx'
-import InterviewView from './components/InterviewView.jsx'
-import RoadmapView from './components/RoadmapView.jsx'
-import SnippetsView from './components/SnippetsView.jsx'
 import FeedbackModal from './components/FeedbackModal.jsx'
 import ProfileMenu from './components/ProfileMenu.jsx'
 import AuthModal from './components/AuthModal.jsx'
@@ -48,7 +40,17 @@ import ErrorBoundary from './components/ErrorBoundary.jsx'
 import QuickJumpModal from './components/QuickJumpModal.jsx'
 import OnboardingModal from './components/OnboardingModal.jsx'
 import LegalModal from './components/LegalModal.jsx'
+import { DashboardSkeleton } from './components/Skeleton.jsx'
 import { ToastProvider, useToast } from './components/ToastContext.jsx'
+
+const AssistantView = lazy(() => import('./components/AssistantView.jsx'))
+const DsaLearningView = lazy(() => import('./components/DsaLearningView.jsx'))
+const PlaygroundView = lazy(() => import('./components/PlaygroundView.jsx'))
+const QuizView = lazy(() => import('./components/QuizView.jsx'))
+const AnalyticsView = lazy(() => import('./components/AnalyticsView.jsx'))
+const InterviewView = lazy(() => import('./components/InterviewView.jsx'))
+const RoadmapView = lazy(() => import('./components/RoadmapView.jsx'))
+const SnippetsView = lazy(() => import('./components/SnippetsView.jsx'))
 
 const NAV_ITEMS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -303,7 +305,8 @@ function AppShell() {
 
   const handleProfileUpdated = useCallback(
     (user) => {
-      setAuthUser(user)
+      // Preserve role flags (e.g., is_admin) returned by /api/auth/me
+      setAuthUser((prev) => ({ ...(prev || {}), ...user }))
       toast.success('Profile updated.')
       refreshDashboard({ silent: true })
     },
@@ -701,6 +704,7 @@ function AppShell() {
 
         <main id="main-content" className="flex-1 p-3 sm:p-4 lg:p-6 max-w-[1440px] w-full mx-auto min-w-0">
           <ErrorBoundary key={tab}>
+            <Suspense fallback={<DashboardSkeleton />}>
             {tab === 'dashboard' && (
               <DashboardView
                 data={dashboard}
@@ -791,6 +795,7 @@ function AppShell() {
                 onOpenProblem={openProblemInDsa}
               />
             )}
+            </Suspense>
           </ErrorBoundary>
         </main>
       </div>

@@ -127,38 +127,38 @@ class AssistantRequest(BaseModel):
     mode: str = Field(..., pattern="^(explain|debug|optimize|review|generate|testcases|mentor)$")
     code: str = Field("", max_length=MAX_CODE_CHARS)
     prompt: str = Field("", max_length=MAX_PROMPT_CHARS)
-    language: str = "python"
-    error_output: str = ""
+    language: str = Field("python", max_length=20)
+    error_output: str = Field("", max_length=8000)
     level: str = Field("beginner", pattern="^(beginner|intermediate|advanced)$")
 
 
 class ExecuteRequest(BaseModel):
     code: str = Field(..., max_length=MAX_CODE_CHARS)
     stdin: str = Field("", max_length=4000)
-    problem_id: Optional[str] = None
-    language: str = "python"
+    problem_id: Optional[str] = Field(None, max_length=80)
+    language: str = Field("python", max_length=20)
 
 
 class QuizSubmitRequest(BaseModel):
-    topic: str = "Mixed"
-    difficulty: str = "Beginner"
-    answers: List[Dict[str, Any]]  # [{"id": "q-b1", "selected_index": 0}]
-    quiz_token: Optional[str] = None
+    topic: str = Field("Mixed", max_length=60)
+    difficulty: str = Field("Beginner", pattern="^(Beginner|Intermediate|Advanced)$")
+    answers: List[Dict[str, Any]] = Field(..., max_length=20)  # [{"id": "q-b1", "selected_index": 0}]
+    quiz_token: Optional[str] = Field(None, max_length=8000)
 
 
 class QuizGenerateRequest(BaseModel):
-    topic: str = "Mixed"
+    topic: str = Field("Mixed", max_length=60)
     difficulty: str = Field("Beginner", pattern="^(Beginner|Intermediate|Advanced)$")
     count: int = Field(5, ge=1, le=10)
 
 
 class InterviewStartRequest(BaseModel):
-    topic: str = "Arrays"
+    topic: str = Field("Arrays", max_length=60)
     difficulty: str = Field("Beginner", pattern="^(Beginner|Intermediate|Advanced)$")
 
 
 class InterviewEvaluateRequest(BaseModel):
-    session_id: str
+    session_id: str = Field(..., min_length=1, max_length=64)
     answer: str = Field("", max_length=4000)
 
 
@@ -176,12 +176,8 @@ class FeedbackRequest(BaseModel):
     message: str = Field(..., min_length=3, max_length=2000)
 
 
-# Encrypted AES-256-GCM quiz_token (cmq2.*) is the stateless source of truth for generated quizzes
-_GENERATED_QUIZ_CACHE: Dict[str, Dict[str, Any]] = {}
-
-
 class KnowledgeUploadRequest(BaseModel):
-    filename: str
+    filename: str = Field(..., min_length=1, max_length=120)
     content: str
 
 
@@ -189,31 +185,31 @@ class SignUpRequest(BaseModel):
     full_name: str = Field(..., min_length=2, max_length=80)
     email: str = Field(..., min_length=5, max_length=120)
     password: str = Field(..., min_length=6, max_length=128)
-    skill_level: str = "Beginner"
+    skill_level: str = Field("Beginner", pattern="^(Beginner|Intermediate|Advanced)$")
 
 
 class SignInRequest(BaseModel):
-    email: str
-    password: str
+    email: str = Field(..., min_length=3, max_length=120)
+    password: str = Field(..., min_length=1, max_length=128)
 
 
 class ProfileUpdateRequest(BaseModel):
-    full_name: Optional[str] = None
-    skill_level: Optional[str] = None
-    goal: Optional[str] = None
-    bio: Optional[str] = None
+    full_name: Optional[str] = Field(None, min_length=2, max_length=80)
+    skill_level: Optional[str] = Field(None, pattern="^(Beginner|Intermediate|Advanced)$")
+    goal: Optional[str] = Field(None, max_length=160)
+    bio: Optional[str] = Field(None, max_length=500)
 
 
 class ChangePasswordRequest(BaseModel):
-    current_password: str
+    current_password: str = Field(..., min_length=1, max_length=128)
     new_password: str = Field(..., min_length=6, max_length=128)
 
 
 class ChatRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=1000)
-    code: str = ""
-    language: str = "python"
-    history: List[Dict[str, str]] = []
+    code: str = Field("", max_length=MAX_CODE_CHARS)
+    language: str = Field("python", max_length=20)
+    history: List[Dict[str, str]] = Field(default_factory=list, max_length=30)
 
 
 def _extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
@@ -727,7 +723,15 @@ def stream_assistant(
             _add_ai_quota_tokens_safe(subject, _tok)
             metrics.record_ai(_ms, _tok, cache_hit=_cache_hit)
 
-    return StreamingResponse(event_gen(), media_type="text/event-stream")
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
 
 
 @app.post("/api/analyze")
@@ -759,7 +763,7 @@ def follow_up_chat(
 @app.get("/api/assistant/history")
 def assistant_history(
     limit: int = Query(20, ge=1, le=50),
-    q: str = Query(""),
+    q: str = Query("", max_length=200),
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     user_id = _require_user_id(authorization)
@@ -769,7 +773,7 @@ def assistant_history(
 # ── Saved Snippets ──────────────────────────────────────────────────────────
 @app.get("/api/snippets")
 def list_snippets(
-    q: str = Query(""),
+    q: str = Query("", max_length=200),
     favorite: bool = Query(False),
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
@@ -915,7 +919,10 @@ def add_knowledge(
 
 
 @app.get("/api/knowledge/search")
-def search_knowledge(q: str = Query(..., min_length=1), top_k: int = 3) -> Dict[str, Any]:
+def search_knowledge(
+    q: str = Query(..., min_length=1, max_length=500),
+    top_k: int = Query(3, ge=1, le=20),
+) -> Dict[str, Any]:
     return {"query": q, "results": rag.retrieve(q, top_k=top_k)}
 
 
@@ -968,7 +975,10 @@ def get_problem(problem_id: str) -> Dict[str, Any]:
 
 
 @app.get("/api/dsa/search")
-def semantic_search(q: str = Query(..., min_length=1), top_k: int = 4) -> Dict[str, Any]:
+def semantic_search(
+    q: str = Query(..., min_length=1, max_length=500),
+    top_k: int = Query(4, ge=1, le=20),
+) -> Dict[str, Any]:
     return {"query": q, "results": recommender.find_similar(q, top_k=top_k)}
 
 

@@ -45,12 +45,14 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
   const [aiError, setAiError] = useState('')
   const lastKeyRef = useRef('')
   const genReqRef = useRef(0)
+  const genAbortRef = useRef(null)
   const mountedRef = useRef(true)
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      genAbortRef.current?.abort()
     }
   }, [])
 
@@ -64,21 +66,32 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
     if (initialTopic) setTopic(initialTopic)
   }, [initialTopic])
 
+  const cancelQuizGeneration = () => {
+    genReqRef.current += 1
+    genAbortRef.current?.abort()
+    setLoading(false)
+    toast.info('Quiz generation cancelled.')
+  }
+
   const generateQuiz = useCallback(async (t, lvl, n) => {
     const reqId = ++genReqRef.current
+    genAbortRef.current?.abort()
+    const ac = new AbortController()
+    genAbortRef.current = ac
+
     setLoading(true)
     setError('')
     setResult(null)
     setAnswers({})
     try {
-      const res = await api.generateQuiz({ topic: t, difficulty: lvl, count: n })
-      if (!mountedRef.current || reqId !== genReqRef.current) return
+      const res = await api.generateQuiz({ topic: t, difficulty: lvl, count: n }, { signal: ac.signal })
+      if (!mountedRef.current || reqId !== genReqRef.current || ac.signal.aborted) return
       setQuestions(Array.isArray(res?.questions) ? res.questions : [])
       setQuizToken(res?.quiz_token || '')
       setAiUnavailable(!!res?.ai_unavailable)
       setAiError(res?.ai_error || '')
     } catch (err) {
-      if (!mountedRef.current || reqId !== genReqRef.current) return
+      if (err?.name === 'AbortError' || !mountedRef.current || reqId !== genReqRef.current) return
       setError(err?.message || 'Could not generate quiz. Please try again.')
     } finally {
       if (mountedRef.current && reqId === genReqRef.current) {
@@ -157,19 +170,30 @@ export default function QuizView({ recommendedDifficulty, initialTopic, quizHist
               ))}
             </div>
 
-            <button
-              type="button"
-              onClick={() => generateQuiz(topic, difficulty, count)}
-              disabled={loading}
-              className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-200 border border-slate-700 cursor-pointer"
-            >
-              {loading ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+            <div className="flex items-center gap-2">
+              {loading && (
+                <button
+                  type="button"
+                  onClick={cancelQuizGeneration}
+                  className="text-xs px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/35 cursor-pointer"
+                >
+                  Cancel
+                </button>
               )}
-              New Quiz
-            </button>
+              <button
+                type="button"
+                onClick={() => generateQuiz(topic, difficulty, count)}
+                disabled={loading}
+                className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-200 border border-slate-700 cursor-pointer"
+              >
+                {loading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                New Quiz
+              </button>
+            </div>
           </div>
 
           {aiUnavailable && (

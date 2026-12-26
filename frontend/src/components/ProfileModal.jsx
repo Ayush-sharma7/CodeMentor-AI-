@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { X, Save, LogOut, Flame, Award, Loader2, CheckCircle2, KeyRound, Trash2 } from 'lucide-react'
 import { api } from '../api.js'
-import { getInitials } from '../utils.js'
+import { getInitials, validatePasswordClient } from '../utils.js'
 import { useModalAccessibility } from '../hooks/useModalAccessibility.js'
 import { useToast } from './ToastContext.jsx'
 
@@ -46,6 +46,11 @@ export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut
     if (changingPwd) return
     setPwdMsg('')
     setError('')
+    const pwdErr = validatePasswordClient(newPwd)
+    if (pwdErr) {
+      setError(pwdErr)
+      return
+    }
     setChangingPwd(true)
     try {
       await api.auth.changePassword({ current_password: curPwd, new_password: newPwd })
@@ -169,6 +174,8 @@ export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut
               id="profile-fullname"
               type="text"
               required
+              minLength={2}
+              maxLength={80}
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
               className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-indigo-400"
@@ -203,6 +210,7 @@ export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut
             <input
               id="profile-goal"
               type="text"
+              maxLength={160}
               value={goal}
               onChange={(e) => setGoal(e.target.value)}
               placeholder="e.g., Crack coding interviews in 90 days"
@@ -217,6 +225,7 @@ export default function ProfileModal({ open, user, onClose, onUpdated, onSignOut
             <textarea
               id="profile-bio"
               rows={2}
+              maxLength={500}
               value={bio}
               onChange={(e) => setBio(e.target.value)}
               placeholder="Tell CodeMentor AI about what you're learning..."

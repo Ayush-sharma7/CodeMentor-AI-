@@ -129,6 +129,7 @@ function DashboardView({
       label: 'Problems Solved',
       value: stats.total_problems_solved ?? 0,
       sub: `of ${stats.total_problems_attempted ?? 0} attempts (${stats.coding_accuracy ?? 0}%)`,
+      hint: 'Count of DSA problems passed across all topics',
       icon: CheckCircle2,
       color: 'text-emerald-300 bg-emerald-500/10 border-emerald-500/25',
     },
@@ -136,6 +137,7 @@ function DashboardView({
       label: 'Quizzes Completed',
       value: stats.quizzes_completed ?? 0,
       sub: `Avg score: ${stats.quiz_accuracy ?? 0}%`,
+      hint: 'Total graded quizzes and average accuracy across all attempts',
       icon: HelpCircle,
       color: 'text-indigo-300 bg-indigo-500/10 border-indigo-500/25',
     },
@@ -143,6 +145,7 @@ function DashboardView({
       label: 'Learning Streak',
       value: `${stats.current_streak ?? 0} days`,
       sub: `Best: ${stats.best_streak ?? 0} days`,
+      hint: 'Consecutive active days with saved submissions or quizzes',
       icon: Flame,
       color: 'text-amber-300 bg-amber-500/10 border-amber-500/25',
     },
@@ -150,6 +153,7 @@ function DashboardView({
       label: 'Overall Mastery',
       value: `${stats.overall_progress ?? 0}%`,
       sub: `${stats.ai_sessions ?? 0} AI • ${stats.snippets_count ?? 0} snippets`,
+      hint: 'Average mastery percentage across all 11 DSA topics',
       icon: BrainCircuit,
       color: 'text-cyan-300 bg-cyan-500/10 border-cyan-500/25',
     },
@@ -290,7 +294,7 @@ function DashboardView({
         {kpis.map((k) => {
           const Icon = k.icon
           return (
-            <div key={k.label} className="glass-card rounded-2xl p-5 flex items-start justify-between gap-3">
+            <div key={k.label} title={k.hint} className="glass-card rounded-2xl p-5 flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">{k.label}</p>
                 <p className="text-2xl font-bold text-white mt-2 tabular-nums">{k.value}</p>
