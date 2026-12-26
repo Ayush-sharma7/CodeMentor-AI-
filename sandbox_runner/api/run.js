@@ -1,5 +1,5 @@
 import { Sandbox } from '@vercel/sandbox'
-import { hasSandboxCredentials, verifyBearerAuth } from '../lib/auth.js'
+import { getSandboxCredentialStatus, verifyBearerAuth } from '../lib/auth.js'
 
 const MAX_CODE_CHARS = 20000
 const MAX_STDIN_CHARS = 4000
@@ -50,8 +50,9 @@ export default async function handler(req, res) {
     return res.status(auth.status).json({ detail: auth.detail })
   }
 
-  if (!hasSandboxCredentials()) {
-    return res.status(503).json({ detail: 'Vercel Sandbox credentials are unavailable.' })
+  const creds = await getSandboxCredentialStatus(req)
+  if (!creds.ok) {
+    return res.status(503).json({ detail: creds.reason })
   }
 
   let body
@@ -123,9 +124,10 @@ export default async function handler(req, res) {
     })
   } catch (err) {
     const elapsed = Math.round((Date.now() - startedAt) * 10) / 10
-    console.error('Vercel Sandbox execution failed:', err?.message || err)
+    const safeMsg = String(err?.message || err || 'Unknown error').slice(0, 200)
+    console.error('Vercel Sandbox execution failed:', err?.name || 'Error', err?.status || '', safeMsg)
     return res.status(503).json({
-      detail: 'Isolated microVM execution failed.',
+      detail: `Isolated microVM execution failed: ${safeMsg}`,
       runtime_ms: elapsed,
     })
   } finally {

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto'
+import { getVercelOidcToken } from '@vercel/oidc'
 
 const MIN_KEY_LEN = 16
 const MIN_AUTH_SECRET_LEN = 32
@@ -37,9 +38,34 @@ export function verifyBearerAuth(req) {
   return { ok: true }
 }
 
-export function hasSandboxCredentials() {
-  return Boolean(
-    process.env.VERCEL_OIDC_TOKEN ||
-      (process.env.VERCEL_TOKEN && process.env.VERCEL_TEAM_ID && process.env.VERCEL_PROJECT_ID)
-  )
+export async function getSandboxCredentialStatus(req) {
+  let oidcErr = ''
+  try {
+    const oidc = await getVercelOidcToken()
+    if (oidc) return { ok: true, source: 'oidc-context' }
+  } catch (err) {
+    // Fall through to explicit env token check; record non-secret error message
+    oidcErr = err?.message || 'OIDC context unavailable'
+  }
+
+  if (process.env.VERCEL_OIDC_TOKEN) {
+    return { ok: true, source: 'oidc-env' }
+  }
+  if (req?.headers?.['x-vercel-oidc-token']) {
+    return { ok: true, source: 'oidc-header' }
+  }
+  const hasTeam = Boolean(process.env.VERCEL_TEAM_ID || process.env.VERCEL_ORG_ID)
+  if (process.env.VERCEL_TOKEN && hasTeam && process.env.VERCEL_PROJECT_ID) {
+    return { ok: true, source: 'env-token' }
+  }
+
+  return {
+    ok: false,
+    reason: `Vercel Sandbox credentials unavailable (${String(oidcErr || 'no OIDC or VERCEL_TOKEN').slice(0, 140)}).`,
+  }
+}
+
+export async function hasSandboxCredentials(req) {
+  const status = await getSandboxCredentialStatus(req)
+  return status.ok
 }

@@ -136,7 +136,16 @@ def check_remote_sandbox_health() -> Dict[str, Any]:
             _REMOTE_PROBE_CACHE.update(res)
             return res
         if resp.status_code != 200:
-            res = {"ts": now, "reachable": False, "verified": False, "reason": f"Remote sandbox health returned HTTP {resp.status_code}."}
+            extra = ""
+            try:
+                err_body = resp.json()
+                if isinstance(err_body, dict):
+                    raw_reason = err_body.get("reason") or err_body.get("detail") or ""
+                    if raw_reason:
+                        extra = f" ({str(raw_reason)[:180]})"
+            except Exception as exc:
+                logger.debug("Could not parse remote sandbox error body: %s", exc)
+            res = {"ts": now, "reachable": resp.status_code >= 500, "verified": False, "reason": f"Remote sandbox health returned HTTP {resp.status_code}{extra}."}
             _REMOTE_PROBE_CACHE.update(res)
             return res
         caps = resp.json()
@@ -389,6 +398,24 @@ def _run_remote(code: str, stdin_data: str = "") -> Dict[str, Any]:
             timeout=(5, max(25, SANDBOX_TIMEOUT_SECONDS + 20)),
             stream=True,
         )
+        if isinstance(resp.status_code, int) and resp.status_code >= 400:
+            detail = ""
+            try:
+                err_data = resp.json()
+                if isinstance(err_data, dict) and err_data.get("detail"):
+                    detail = str(err_data["detail"])[:240]
+            except Exception as exc:
+                logger.debug("Could not parse remote sandbox error body: %s", exc)
+            return {
+                "stdout": "",
+                "stderr": detail or f"Remote sandbox error (HTTP {resp.status_code}).",
+                "exit_code": -1,
+                "timed_out": False,
+                "runtime_ms": round((time.perf_counter() - start) * 1000, 1),
+                "sandbox_mode": "remote-unavailable",
+                "is_hard_isolated": False,
+                "http_status": 503 if resp.status_code >= 500 else resp.status_code,
+            }
         resp.raise_for_status()
 
         # Stream response body with strict memory bound before JSON parsing

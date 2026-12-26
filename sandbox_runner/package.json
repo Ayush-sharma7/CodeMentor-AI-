@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@vercel/oidc": "^6.0.3",
     "@vercel/sandbox": "5.4.1",
     "express": "^5.3.0"
   }

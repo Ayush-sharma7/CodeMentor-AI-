@@ -1,6 +1,6 @@
-import { hasSandboxCredentials, verifyBearerAuth } from '../lib/auth.js'
+import { getSandboxCredentialStatus, verifyBearerAuth } from '../lib/auth.js'
 
-export default function handler(req, res) {
+export default async function handler(req, res) {
   if (req.method !== 'GET') {
     res.setHeader('Allow', 'GET')
     return res.status(405).json({ detail: 'Method not allowed.' })
@@ -11,13 +11,14 @@ export default function handler(req, res) {
     return res.status(auth.status).json({ detail: auth.detail })
   }
 
-  if (!hasSandboxCredentials()) {
+  const creds = await getSandboxCredentialStatus(req)
+  if (!creds.ok) {
     return res.status(503).json({
       status: 'degraded',
       isolated: false,
       network_disabled: false,
       languages: [],
-      reason: 'Vercel Sandbox credentials (VERCEL_OIDC_TOKEN) are unavailable in this runtime.',
+      reason: creds.reason,
     })
   }
 
@@ -27,5 +28,6 @@ export default function handler(req, res) {
     network_disabled: true,
     languages: ['python'],
     runtime: 'vercel-sandbox-firecracker',
+    credential_source: creds.source,
   })
 }
