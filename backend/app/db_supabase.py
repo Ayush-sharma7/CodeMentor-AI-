@@ -563,13 +563,13 @@ class SupabaseDatabase:
         rows = self._req("GET", "ai_history", params=params) or []
         return [{"id": r["id"], "mode": r["mode"], "language": r["language"], "provider": r["provider"], "created_at": r["created_at"], "preview": (r.get("prompt_or_code") or "")[:180]} for r in rows]
 
-    def create_interview_session(self, user_id: str, topic: str, difficulty: str, question: str, hint: str = "") -> Dict[str, Any]:
+    def create_interview_session(self, user_id: str, topic: str, difficulty: str, question: str, hint: str = "", reference: Dict[str, Any] | None = None) -> Dict[str, Any]:
         sid = str(uuid.uuid4())
         now = _now_iso()
-        self._req("POST", "interview_sessions", json_body={"id": sid, "user_id": _to_uuid(user_id), "topic": topic, "difficulty": difficulty, "question": question, "hint": hint, "created_at": now}, prefer="return=minimal")
+        self._req("POST", "interview_sessions", json_body={"id": sid, "user_id": _to_uuid(user_id), "topic": topic, "difficulty": difficulty, "question": question, "hint": hint, "feedback": {"_reference": reference} if reference else {}, "created_at": now}, prefer="return=minimal")
         return {"id": sid, "topic": topic, "difficulty": difficulty, "question": question, "hint": hint, "created_at": now}
 
-    def save_interview_evaluation(self, session_id: str, user_id: str, user_answer: str, score: int, verdict: str, feedback: Dict[str, Any]) -> Dict[str, Any]:
+    def save_interview_evaluation(self, session_id: str, user_id: str, user_answer: str, score: int | None, verdict: str, feedback: Dict[str, Any]) -> Dict[str, Any]:
         now = _now_iso()
         rows = self._req("PATCH", "interview_sessions", params={"id": f"eq.{session_id}", "user_id": f"eq.{_to_uuid(user_id)}"}, json_body={"user_answer": user_answer[:4000], "score": score, "verdict": verdict, "feedback": feedback, "evaluated_at": now}) or []
         if not rows:

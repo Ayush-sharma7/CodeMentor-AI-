@@ -1508,6 +1508,7 @@ def start_interview(
         difficulty=picked["difficulty"],
         question=picked["question"],
         hint=picked.get("hint", ""),
+        reference={"key_points": picked.get("key_points", []), "sample_solution": picked.get("sample_solution", "")},
     )
     return {
         "session": session,
@@ -1530,13 +1531,27 @@ def evaluate_interview(
     target = next((h for h in history if h["id"] == req.session_id), None)
     if not target:
         raise HTTPException(status_code=404, detail="Interview session not found.")
+    stored_feedback = target.get("feedback") or {}
+    if (
+        isinstance(stored_feedback, dict)
+        and stored_feedback.get("scoring_method") == "ai_criteria"
+        and (target.get("user_answer") or "").strip() == req.answer.strip()
+    ):
+        feedback = {k: v for k, v in stored_feedback.items() if k != "_reference"}
+        return {
+            **{k: target[k] for k in ("id", "topic", "difficulty", "question", "score", "verdict", "evaluated_at")},
+            "feedback": feedback, "provider": "gemini", "ai_unavailable": False, "ai_error": None,
+            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "estimated": False},
+        }
     subject = _reserve_ai_quota_or_raise(request, user_id)
     _t0 = _time.perf_counter()
+    reference = stored_feedback.get("_reference") if isinstance(stored_feedback, dict) else None
     ev = ai_engine.evaluate_interview_answer(
         topic=target["topic"],
         difficulty=target["difficulty"],
         question=target["question"],
         user_answer=req.answer,
+        reference=reference,
     )
     _tok = ev.get("usage", {}).get("total_tokens", 0)
     _add_ai_quota_tokens_safe(subject, _tok)
@@ -1547,8 +1562,10 @@ def evaluate_interview(
         user_answer=req.answer,
         score=ev["score"],
         verdict=ev["verdict"],
-        feedback=ev,
+        feedback={**ev, **({"_reference": reference} if reference else {})},
     )
+    if isinstance(saved.get("feedback"), dict):
+        saved["feedback"] = {k: v for k, v in saved["feedback"].items() if k != "_reference"}
     return {
         **saved,
         "provider": ev.get("provider", "demo"),
@@ -1564,7 +1581,12 @@ def interview_history(
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     user_id = _require_user_id(authorization)
-    return {"history": db.get_interview_history(limit=limit, user_id=user_id)}
+    history = db.get_interview_history(limit=limit, user_id=user_id)
+    for item in history:
+        item.pop("user_answer", None)
+        if isinstance(item.get("feedback"), dict):
+            item["feedback"] = {k: v for k, v in item["feedback"].items() if k != "_reference"}
+    return {"history": history}
 
 
 # ── Personalized Learning Roadmap ───────────────────────────────────────────

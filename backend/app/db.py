@@ -568,16 +568,17 @@ class LocalDatabase:
         difficulty: str,
         question: str,
         hint: str = "",
+        reference: Dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
         sid = str(uuid.uuid4())
         now = _now_iso()
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO interview_sessions (id, user_id, topic, difficulty, question, hint, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO interview_sessions (id, user_id, topic, difficulty, question, hint, feedback, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (sid, user_id, topic, difficulty, question, hint, now),
+                (sid, user_id, topic, difficulty, question, hint, json.dumps({"_reference": reference} if reference else {}), now),
             )
         return {"id": sid, "topic": topic, "difficulty": difficulty, "question": question, "hint": hint, "created_at": now}
 
@@ -586,7 +587,7 @@ class LocalDatabase:
         session_id: str,
         user_id: str,
         user_answer: str,
-        score: int,
+        score: int | None,
         verdict: str,
         feedback: Dict[str, Any],
     ) -> Dict[str, Any]:
@@ -622,11 +623,17 @@ class LocalDatabase:
     def get_interview_history(self, limit: int = 12, user_id: str = "demo-student") -> List[Dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT id, topic, difficulty, question, score, verdict, created_at, evaluated_at "
+                "SELECT id, topic, difficulty, question, score, verdict, created_at, evaluated_at, feedback, user_answer "
                 "FROM interview_sessions WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
                 (user_id, limit),
             ).fetchall()
-            return [dict(r) for r in rows]
+            result = [dict(r) for r in rows]
+            for row in result:
+                try:
+                    row["feedback"] = json.loads(row["feedback"] or "{}")
+                except (TypeError, ValueError):
+                    row["feedback"] = {}
+            return result
 
     def _touch_streak(self, conn: sqlite3.Connection, user_id: str, now_dt: datetime) -> None:
         row = conn.execute(

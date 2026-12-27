@@ -1,8 +1,11 @@
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
-from app.ai_engine import AIMentorEngine, InterviewEvaluationOutput, InterviewQuestionOutput
+from app.ai_engine import AIMentorEngine, InterviewAssessmentOutput, InterviewQuestionOutput
+from app.db import LocalDatabase
 
 
 QUESTION = {
@@ -12,9 +15,12 @@ QUESTION = {
     "sample_solution": "Scan adjacent elements and track repeated values in linear time.",
 }
 EVALUATION = {
-    "score": 78, "verdict": "Strong", "strengths": ["Explained the scan."],
+    "criteria": [
+        {"index": 0, "rating": 2, "evidence": "adjacent values"},
+        {"index": 1, "rating": 1, "evidence": "scan"},
+    ],
+    "strengths": ["Explained the comparison."],
     "mistakes": [], "improvements": ["Discuss edge cases."],
-    "sample_solution": "Scan adjacent elements and track repeated values.",
 }
 USAGE = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
 
@@ -48,22 +54,77 @@ class InterviewGenerationTests(unittest.TestCase):
 
     def test_evaluation_uses_structured_response(self):
         self.engine._call_gemini = Mock(return_value=(json.dumps(EVALUATION), USAGE))
-        result = self.engine.evaluate_interview_answer("Arrays", "Beginner", QUESTION["question"], "Scan adjacent values.")
-        self.assertEqual(result["score"], 78)
+        result = self.engine.evaluate_interview_answer(
+            "Arrays", "Beginner", QUESTION["question"], "Scan adjacent values.", reference=QUESTION,
+        )
+        self.assertEqual(result["score"], 75)
         self.assertEqual(result["provider"], "gemini")
-        self.assertIs(self.engine._call_gemini.call_args.kwargs["response_schema"], InterviewEvaluationOutput)
+        self.assertEqual(len(result["criteria"]), 2)
+        self.assertIs(self.engine._call_gemini.call_args.kwargs["response_schema"], InterviewAssessmentOutput)
 
     def test_generated_question_offline_does_not_use_unrelated_answer_key(self):
         self.engine._call_gemini = Mock(return_value=(None, None))
         result = self.engine.evaluate_interview_answer("Arrays", "Beginner", QUESTION["question"], "Scan adjacent values.")
         self.assertEqual(result["provider"], "demo")
+        self.assertIsNone(result["score"])
+        self.assertEqual(result["verdict"], "Unscored")
+        self.engine._call_gemini.assert_not_called()
+
+    def test_invented_evidence_is_not_scored(self):
+        bad = {**EVALUATION, "criteria": [{"index": 0, "rating": 2, "evidence": "invented quote"},
+                                          {"index": 1, "rating": 2, "evidence": "scan"}]}
+        self.engine._call_gemini = Mock(return_value=(json.dumps(bad), USAGE))
+        result = self.engine.evaluate_interview_answer(
+            "Arrays", "Beginner", QUESTION["question"], "Scan adjacent values.", reference=QUESTION,
+        )
+        self.assertIsNone(result["score"])
         self.assertTrue(result["ai_unavailable"])
-        self.assertIn("unavailable", result["sample_solution"])
+
+    def test_duplicate_criteria_are_not_scored(self):
+        bad = {**EVALUATION, "criteria": [EVALUATION["criteria"][0]] * 2}
+        self.engine._call_gemini = Mock(return_value=(json.dumps(bad), USAGE))
+        result = self.engine.evaluate_interview_answer(
+            "Arrays", "Beginner", QUESTION["question"], "Scan adjacent values.", reference=QUESTION,
+        )
+        self.assertIsNone(result["score"])
+
+    def test_offline_never_awards_points_for_length_or_keywords(self):
+        self.engine.use_gemini = False
+        result = self.engine.evaluate_interview_answer(
+            "Arrays", "Beginner", QUESTION["question"], "adjacent linear scan " * 30, reference=QUESTION,
+        )
+        self.assertIsNone(result["score"])
+        self.assertEqual(result["scoring_method"], "unscored")
+
+    def test_curated_questions_use_concept_criteria(self):
+        self.engine.use_gemini = False
+        picked = self.engine.pick_interview_question(topic="Arrays", difficulty="Beginner")
+        self.assertIn("lookup structure", picked["key_points"][0])
+        result = self.engine.evaluate_interview_answer(
+            "Arrays", "Beginner", picked["question"], "Use a dictionary.",
+        )
+        self.assertEqual(result["expected_criteria"], picked["key_points"])
 
     def test_mixed_behavioral_question_has_correct_topic(self):
         self.engine.use_gemini = False
         result = self.engine.pick_interview_question(interview_mode="mixed", exclude_questions=["previous"])
         self.assertEqual(result["topic"], "HR / Behavioral")
+
+    def test_reference_survives_session_and_evaluation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            db = LocalDatabase(Path(temp) / "interviews.db")
+            session = db.create_interview_session(
+                "test-user", "Arrays", "Beginner", QUESTION["question"], reference=QUESTION,
+            )
+            row = db.get_interview_history(user_id="test-user")[0]
+            self.assertEqual(row["feedback"]["_reference"]["key_points"], QUESTION["key_points"])
+            db.save_interview_evaluation(
+                session["id"], "test-user", "Scan adjacent values.", None, "Unscored",
+                {"_reference": QUESTION, "score": None},
+            )
+            row = db.get_interview_history(user_id="test-user")[0]
+            self.assertIsNone(row["score"])
+            self.assertEqual(row["feedback"]["_reference"], QUESTION)
 
 
 if __name__ == "__main__":

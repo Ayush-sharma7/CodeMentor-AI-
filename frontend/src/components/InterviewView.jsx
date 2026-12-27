@@ -112,7 +112,11 @@ export default function InterviewView({ onRefreshDashboard }) {
       setEvaluation(res)
       setEvalAiUnavailable(!!res.ai_unavailable)
       setEvalAiError(res.ai_error || '')
-      toast.success(`Answer evaluated: ${res.score}/100.`)
+      if (res.score === null || res.score === undefined) {
+        toast.error('Answer saved without a score. You can retry evaluation.')
+      } else {
+        toast.success(`Answer evaluated: ${res.score}/100.`)
+      }
       loadHistory()
       onRefreshDashboard?.()
     } catch (err) {
@@ -332,10 +336,34 @@ export default function InterviewView({ onRefreshDashboard }) {
                           : 'text-amber-300'
                       }`}
                     >
-                      {evaluation.score}/100
+                      {evaluation.score === null || evaluation.score === undefined ? 'Unscored' : `${evaluation.score}/100`}
                     </span>
                   </div>
                 </div>
+
+                {evaluation.feedback?.scoring_method === 'unscored' && evaluation.ai_unavailable && (
+                  <button
+                    type="button"
+                    onClick={submitAnswer}
+                    disabled={evaluating}
+                    className="px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 disabled:opacity-60 text-white text-xs font-semibold"
+                  >
+                    {evaluating ? 'Evaluating...' : 'Retry Evaluation'}
+                  </button>
+                )}
+
+                {evaluation.feedback?.criteria?.length > 0 && (
+                  <div className="p-3 rounded-xl bg-slate-900 border border-slate-700 text-xs space-y-2">
+                    <p className="font-semibold text-indigo-300">Scoring criteria</p>
+                    <p className="text-slate-400">Each criterion is rated 0 (missing), 1 (partial), or 2 (correct). The score is the percentage of available points.</p>
+                    {evaluation.feedback.criteria.map((c, i) => (
+                      <div key={i} className="text-slate-200">
+                        <span className="font-medium">{c.rating}/2</span> · {c.criterion}
+                        {c.evidence && <p className="text-slate-400 mt-0.5">“{c.evidence}”</p>}
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 {evaluation.feedback?.rubric && (
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
@@ -418,7 +446,7 @@ export default function InterviewView({ onRefreshDashboard }) {
                 <div className="flex justify-between items-center gap-2">
                   <span className="font-medium text-indigo-300 truncate">{h.topic}</span>
                   <span className="font-bold text-slate-200 shrink-0 tabular-nums">
-                    {h.score !== null && h.score !== undefined ? `${h.score}/100` : 'Pending'}
+                    {h.score !== null && h.score !== undefined ? `${h.score}/100` : h.evaluated_at ? 'Unscored' : 'Pending'}
                   </span>
                 </div>
                 <p className="text-slate-400 line-clamp-2">{h.question}</p>
