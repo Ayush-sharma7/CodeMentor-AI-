@@ -1508,7 +1508,11 @@ def start_interview(
         difficulty=picked["difficulty"],
         question=picked["question"],
         hint=picked.get("hint", ""),
-        reference={"key_points": picked.get("key_points", []), "sample_solution": picked.get("sample_solution", "")},
+        reference={
+            "key_points": picked.get("key_points", []),
+            "full_credit_anchors": picked.get("full_credit_anchors", []),
+            "sample_solution": picked.get("sample_solution", ""),
+        },
     )
     return {
         "session": session,

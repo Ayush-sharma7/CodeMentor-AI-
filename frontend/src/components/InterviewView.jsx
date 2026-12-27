@@ -360,6 +360,9 @@ export default function InterviewView({ onRefreshDashboard }) {
                       <div key={i} className="text-slate-200">
                         <span className="font-medium">{c.rating}/2</span> · {c.criterion}
                         {c.evidence && <p className="text-slate-400 mt-0.5">“{c.evidence}”</p>}
+                        {c.missing_elements?.length > 0 && (
+                          <p className="text-amber-300 mt-0.5">Missing for full credit: {c.missing_elements.join(', ')}</p>
+                        )}
                       </div>
                     ))}
                   </div>

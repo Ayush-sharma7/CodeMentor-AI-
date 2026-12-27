@@ -12,12 +12,13 @@ QUESTION = {
     "question": "How would you handle duplicate values in a sorted array?",
     "hint": "Consider how adjacent values can be compared.",
     "key_points": ["adjacent", "linear scan"],
+    "full_credit_anchors": ["Compare neighboring values.", "Scan the list once."],
     "sample_solution": "Scan adjacent elements and track repeated values in linear time.",
 }
 EVALUATION = {
     "criteria": [
-        {"index": 0, "rating": 2, "evidence": "adjacent values"},
-        {"index": 1, "rating": 1, "evidence": "scan"},
+        {"index": 0, "rating": 2, "evidence": "adjacent values", "missing_elements": []},
+        {"index": 1, "rating": 1, "evidence": "scan", "missing_elements": ["Specify a single pass."]},
     ],
     "strengths": ["Explained the comparison."],
     "mistakes": [], "improvements": ["Discuss edge cases."],
@@ -52,6 +53,15 @@ class InterviewGenerationTests(unittest.TestCase):
         self.assertTrue(result["ai_unavailable"])
         self.assertNotEqual(result["question"], QUESTION["question"])
 
+    def test_question_retries_mismatched_credit_anchors(self):
+        bad = {**QUESTION, "full_credit_anchors": ["Compare neighbors."]}
+        self.engine._call_gemini = Mock(side_effect=[
+            (json.dumps(bad), USAGE), (json.dumps(QUESTION), USAGE),
+        ])
+        result = self.engine.pick_interview_question()
+        self.assertEqual(result["full_credit_anchors"], QUESTION["full_credit_anchors"])
+        self.assertEqual(self.engine._call_gemini.call_count, 2)
+
     def test_evaluation_uses_structured_response(self):
         self.engine._call_gemini = Mock(return_value=(json.dumps(EVALUATION), USAGE))
         result = self.engine.evaluate_interview_answer(
@@ -71,8 +81,18 @@ class InterviewGenerationTests(unittest.TestCase):
         self.engine._call_gemini.assert_not_called()
 
     def test_invented_evidence_is_not_scored(self):
-        bad = {**EVALUATION, "criteria": [{"index": 0, "rating": 2, "evidence": "invented quote"},
-                                          {"index": 1, "rating": 2, "evidence": "scan"}]}
+        bad = {**EVALUATION, "criteria": [{"index": 0, "rating": 2, "evidence": "invented quote", "missing_elements": []},
+                                          {"index": 1, "rating": 2, "evidence": "scan", "missing_elements": []}]}
+        self.engine._call_gemini = Mock(return_value=(json.dumps(bad), USAGE))
+        result = self.engine.evaluate_interview_answer(
+            "Arrays", "Beginner", QUESTION["question"], "Scan adjacent values.", reference=QUESTION,
+        )
+        self.assertIsNone(result["score"])
+
+    def test_partial_credit_requires_a_specific_missing_element(self):
+        bad = {**EVALUATION, "criteria": [
+            EVALUATION["criteria"][0], {**EVALUATION["criteria"][1], "missing_elements": []},
+        ]}
         self.engine._call_gemini = Mock(return_value=(json.dumps(bad), USAGE))
         result = self.engine.evaluate_interview_answer(
             "Arrays", "Beginner", QUESTION["question"], "Scan adjacent values.", reference=QUESTION,
