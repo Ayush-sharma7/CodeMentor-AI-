@@ -35,25 +35,11 @@ import {
 } from 'lucide-react'
 import { api } from '../api.js'
 import { loadDraft, saveDraft } from '../draftStorage.js'
+import { DEFAULT_PYTHON_SNIPPET } from '../mentorExamples.js'
 import { downloadTextFile } from '../utils.js'
 import { useToast } from './ToastContext.jsx'
 import CodeTracerPanel from './CodeTracerPanel.jsx'
 import CodeDiffPanel from './CodeDiffPanel.jsx'
-
-const DEFAULT_PYTHON_SNIPPET = `def binary_search(nums, target):
-    left, right = 0, len(nums) - 1
-    while left <= right:
-        mid = (left + right) // 2
-        if nums[mid] == target:
-            return mid
-        elif nums[mid] < target:
-            left = mid
-        else:
-            right = mid
-    return -1
-
-print(binary_search([1, 3, 5, 7, 9], 8))
-`
 
 const MODES = [
   { id: 'explain', label: 'Explain', icon: BookOpen, desc: 'Line-by-line walkthrough & concept breakdown' },

@@ -29,6 +29,7 @@ import {
 } from 'lucide-react'
 import { api, authStorage } from './api.js'
 import { clearUserDrafts } from './draftStorage.js'
+import { DEFAULT_PYTHON_SNIPPET } from './mentorExamples.js'
 import {
   isValidDashboardPayload,
   moduleToPath,
@@ -438,10 +439,8 @@ function AppShell() {
   const handleOnboardingAction = useCallback(
     (actionKey) => {
       if (actionKey === 'sample-ai') {
-        setAssistantCode(
-          `def binary_search(nums, target):\n    left, right = 0, len(nums) - 1\n    while left <= right:\n        mid = (left + right) // 2\n        if nums[mid] == target:\n            return mid\n        elif nums[mid] < target:\n            left = mid\n        else:\n            right = mid\n    return -1\n`
-        )
-        setAssistantMode('debug')
+        setAssistantCode(DEFAULT_PYTHON_SNIPPET)
+        setAssistantMode('explain')
         setAssistantError('')
         navigate('assistant')
       } else if (actionKey === 'playground') {
@@ -941,7 +940,7 @@ function AppShell() {
         onSavePreferences={handleSaveOnboardingPreferences}
         onQuickAction={handleOnboardingAction}
       />
-      <LegalModal open={legalOpen} onClose={() => setLegalOpen(false)} />
+      <LegalModal open={legalOpen} onClose={() => setLegalOpen(false)} onContact={() => { setLegalOpen(false); setFeedbackOpen(true) }} />
       {authUser?.is_admin && (
         <AdminDiagnosticsModal open={adminDiagOpen} onClose={() => setAdminDiagOpen(false)} />
       )}

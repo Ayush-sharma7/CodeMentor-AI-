@@ -158,4 +158,18 @@ per catalog release.
 - **Rule-based intent detection**: Intent detection uses keyword rules (not a trained NLP classifier).
 - **Complexity estimates**: AST-based complexity results are heuristic estimates with explicit confidence/assumptions, not formal proofs.
 - **Fallback fixes**: When Gemini is unavailable or unconfigured, rule-based heuristic fixes are shown unverified with a diff preview and must be tested in the Playground.
-- **Privacy & Terms**: The in-app summary accurately describes current behavior; retention periods, feedback anonymization policy, legal jurisdiction, and contact details require confirmation by the project owner before public launch.
+- **Privacy & Terms**: The in-app information describes current behavior. The project owner must confirm policy details and any applicable legal requirements before public launch.
+
+### Public legal information
+
+Set these optional frontend build variables to publish owner-approved details. They are public and must not contain secrets.
+
+| Variable | Content |
+| --- | --- |
+| `VITE_LEGAL_OPERATOR` | Name of the service operator |
+| `VITE_LEGAL_CONTACT_EMAIL` | Contact address for privacy and service questions |
+| `VITE_LEGAL_RETENTION` | Approved retention and backup deletion information |
+| `VITE_LEGAL_GOVERNING_LAW` | Approved governing-law statement |
+| `VITE_LEGAL_EFFECTIVE_DATE` | Policy effective date |
+
+Rebuild the frontend after changing these values. Defaults identify CodeMentor AI by its service name, provide the public contact address, describe current account deletion behavior, and designate no exclusive jurisdiction. Backup and feedback deletion timelines remain unpublished. Have the operator review the full notice and terms for the jurisdictions served.

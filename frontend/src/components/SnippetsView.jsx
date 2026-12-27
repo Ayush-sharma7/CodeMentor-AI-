@@ -24,7 +24,9 @@ export default function SnippetsView({ onOpenInPlayground, onAskAI, onRefreshDas
   const [snippets, setSnippets] = useState([])
   const [query, setQuery] = useState('')
   const [favOnly, setFavOnly] = useState(false)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [hasLoaded, setHasLoaded] = useState(false)
+  const [appliedQuery, setAppliedQuery] = useState('')
   const [saving, setSaving] = useState(false)
   const [busyId, setBusyId] = useState(null)
   const [copiedId, setCopiedId] = useState(null)
@@ -36,22 +38,33 @@ export default function SnippetsView({ onOpenInPlayground, onAskAI, onRefreshDas
   const [code, setCode] = useState('')
   const [error, setError] = useState('')
   const mountedRef = useRef(true)
+  const loadController = useRef(null)
+  const appliedFilter = useRef({ query: '', favorite: false })
+  const requestedFilter = useRef({ query: '', favorite: false })
 
   const load = useCallback(async (q = '', fav = false) => {
+    requestedFilter.current = { query: q, favorite: fav }
+    loadController.current?.abort()
+    const controller = new AbortController()
+    loadController.current = controller
     setLoading(true)
     setError('')
     try {
-      const res = await api.snippets.list(q, fav)
-      if (mountedRef.current) {
+      const res = await api.snippets.list(q, fav, { signal: controller.signal })
+      if (mountedRef.current && !controller.signal.aborted) {
         setSnippets(Array.isArray(res?.snippets) ? res.snippets : [])
+        setAppliedQuery(q)
+        setFavOnly(fav)
+        appliedFilter.current = { query: q, favorite: fav }
+        setHasLoaded(true)
       }
     } catch (err) {
-      if (mountedRef.current) {
-        setSnippets([])
+      if (mountedRef.current && !controller.signal.aborted) {
+        setFavOnly(appliedFilter.current.favorite)
         setError(err?.message || 'Sign in to view and manage your saved snippets.')
       }
     } finally {
-      if (mountedRef.current) setLoading(false)
+      if (mountedRef.current && loadController.current === controller) setLoading(false)
     }
   }, [])
 
@@ -60,6 +73,7 @@ export default function SnippetsView({ onOpenInPlayground, onAskAI, onRefreshDas
     load('', false)
     return () => {
       mountedRef.current = false
+      loadController.current?.abort()
     }
   }, [load])
 
@@ -105,7 +119,7 @@ export default function SnippetsView({ onOpenInPlayground, onAskAI, onRefreshDas
       setNotes('')
       setCode('')
       setCreating(false)
-      await load(query, favOnly)
+      await load(appliedQuery, favOnly)
       onRefreshDashboard?.()
     } catch (err) {
       const msg = err?.message || 'Sign in to save snippets.'
@@ -122,7 +136,7 @@ export default function SnippetsView({ onOpenInPlayground, onAskAI, onRefreshDas
     setError('')
     try {
       await api.snippets.toggleFavorite(id)
-      await load(query, favOnly)
+      await load(appliedQuery, favOnly)
     } catch (err) {
       const msg = err?.message || 'Could not update snippet.'
       setError(msg)
@@ -139,7 +153,7 @@ export default function SnippetsView({ onOpenInPlayground, onAskAI, onRefreshDas
     try {
       await api.snippets.remove(id)
       toast.success('Snippet deleted.')
-      await load(query, favOnly)
+      await load(appliedQuery, favOnly)
       onRefreshDashboard?.()
     } catch (err) {
       const msg = err?.message || 'Could not delete snippet.'
@@ -198,7 +212,7 @@ export default function SnippetsView({ onOpenInPlayground, onAskAI, onRefreshDas
             onClick={() => {
               const next = !favOnly
               setFavOnly(next)
-              load(query, next)
+              load(appliedQuery, next)
             }}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border cursor-pointer ${
               favOnly
@@ -206,13 +220,13 @@ export default function SnippetsView({ onOpenInPlayground, onAskAI, onRefreshDas
                 : 'bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-800'
             }`}
           >
-            <Star className="w-3.5 h-3.5" aria-hidden="true" /> Favorites
+            <Star className="w-3.5 h-3.5" aria-hidden="true" /> Favorites only
           </button>
           <button
             type="submit"
             className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 border border-slate-700 cursor-pointer"
           >
-            Filter
+            Search snippets
           </button>
         </form>
 
@@ -225,10 +239,31 @@ export default function SnippetsView({ onOpenInPlayground, onAskAI, onRefreshDas
         </button>
       </div>
 
+      {(appliedQuery || favOnly) && (
+        <div className="flex items-center gap-3 text-xs text-slate-400">
+          <span>Showing {favOnly ? 'favorites' : 'all snippets'}{appliedQuery ? ` matching “${appliedQuery}”` : ''}.</span>
+          <button type="button" className="text-indigo-300 underline" onClick={() => { setQuery(''); load('', false) }}>
+            Clear filters
+          </button>
+        </div>
+      )}
+
       {error && (
         <div role="alert" className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-xs text-rose-200">
           {error}
         </div>
+      )}
+
+      {loading && (
+        <p role="status" className="flex items-center gap-2 text-xs text-indigo-300">
+          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+          {hasLoaded ? 'Updating snippets…' : 'Loading saved snippets…'}
+        </p>
+      )}
+      {error && !loading && (
+        <button type="button" onClick={() => load(requestedFilter.current.query, requestedFilter.current.favorite)} className="text-xs text-indigo-300 underline">
+          Retry loading snippets
+        </button>
       )}
 
       {creating && (
@@ -325,16 +360,16 @@ export default function SnippetsView({ onOpenInPlayground, onAskAI, onRefreshDas
         </form>
       )}
 
-      {loading ? (
+      {loading && !hasLoaded ? (
         <div className="glass-card rounded-2xl p-5">
           <ListSkeleton rows={3} />
         </div>
-      ) : snippets.length === 0 ? (
+      ) : !hasLoaded && error ? null : snippets.length === 0 ? (
         <div className="glass-card rounded-2xl p-10 sm:p-12 text-center space-y-2">
           <Bookmark className="w-8 h-8 text-slate-500 mx-auto" aria-hidden="true" />
-          <p className="text-sm font-medium text-white">No saved snippets yet</p>
+          <p className="text-sm font-medium text-white">{appliedQuery || favOnly ? 'No matching snippets' : 'No saved snippets yet'}</p>
           <p className="text-xs text-slate-400">
-            Save solutions directly from the AI Workspace, Playground, or click <strong>New Snippet</strong> above.
+            {appliedQuery || favOnly ? 'Try a different search or turn off favorites.' : <>Save solutions directly from the AI Workspace, Playground, or click <strong>New Snippet</strong> above.</>}
           </p>
         </div>
       ) : (

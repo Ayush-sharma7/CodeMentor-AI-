@@ -60,6 +60,8 @@ class ProblemRecommender:
         self,
         progress_rows: List[Dict[str, Any]],
         overall_accuracy: float,
+        status_map: Dict[str, str] | None = None,
+        available_ids: set[str] | None = None,
     ) -> Dict[str, Any]:
         """Scores each DSA topic using mastery gap + prerequisite readiness."""
         mastery_map = {row["topic"]: float(row.get("mastery_score", 0.0)) for row in progress_rows}
@@ -73,8 +75,6 @@ class ProblemRecommender:
 
         best_topic = None
         best_score = -1.0
-        reason = ""
-
         topic_scores = []
         for topic in DSA_TOPICS:
             t_name = topic["name"]
@@ -100,17 +100,47 @@ class ProblemRecommender:
             if score > best_score:
                 best_score = score
                 best_topic = topic
-                if current < 45:
-                    reason = f"Your mastery in {t_name} is {current:.0f}% — strengthening it now unlocks later topics."
-                elif prereq_avg >= 65:
-                    reason = f"You have strong prerequisite mastery ({prereq_avg:.0f}%). {t_name} is your best next leap."
-                else:
-                    reason = f"Consistent practice in {t_name} will balance your overall DSA profile."
+        # Only recommend problems that can be opened and have not been passed.
+        # Prefer topics whose prerequisites are ready, then their mastery gap.
+        status_map = status_map or {}
+        topic_by_name = {t['name']: t for t in DSA_TOPICS}
+        candidates = [
+            p for p in self.problems
+            if (available_ids is None or p['id'] in available_ids)
+            and status_map.get(p['id']) != 'Passed'
+            and p['topic'] in topic_by_name
+        ]
+        has_blocked_candidates = bool(candidates)
+        candidates = [p for p in candidates if all(
+            mastery_map.get(prereq, 0.0) >= 40
+            for prereq in topic_by_name[p['topic']]['prerequisites']
+        )]
+        topic_order = {t['name']: i for i, t in enumerate(DSA_TOPICS)}
+        priorities = {row['topic']: row['priority_score'] for row in topic_scores}
+        difficulty_rank = {'Easy': 0, 'Medium': 1, 'Hard': 2}
 
-        recommended_problem = next(
-            (p for p in self.problems if best_topic and p["topic"] == best_topic["name"]),
-            self.problems[0],
-        )
+        def candidate_rank(p: Dict[str, Any]) -> tuple:
+            topic = p['topic']
+            mastery = mastery_map.get(topic, 0.0)
+            priority = priorities[topic]
+            target = 2 if mastery >= 70 and overall_accuracy >= 82 else 1 if mastery >= 40 else 0
+            difficulty = difficulty_rank.get(p['difficulty'], 0)
+            return (-priority, topic_order[topic], abs(difficulty - target),
+                    difficulty, status_map.get(p['id']) != 'Attempted', p['id'])
+
+        recommended_problem = min(candidates, key=candidate_rank) if candidates else None
+        if recommended_problem:
+            best_topic = topic_by_name[recommended_problem['topic']]
+            topic_name = best_topic['name']
+            mastery = mastery_map.get(topic_name, 0.0)
+            difficulty = recommended_problem['difficulty']
+            reason = (f"Practice {topic_name} with a {difficulty.lower()} problem. "
+                      f"Your topic mastery is {mastery:.0f}%."
+                      + (" Resume a previously attempted problem." if status_map.get(recommended_problem['id']) == 'Attempted' else ""))
+        else:
+            reason = ("Review prerequisite topics before moving to the remaining problems."
+                      if has_blocked_candidates else
+                      "No unpassed problems are currently available in the catalog. Review your topic progress or revisit a solved problem.")
 
         # Sort weak / strong topics for analytics
         ordered_by_mastery = sorted(topic_scores, key=lambda x: x["mastery"])
@@ -126,7 +156,7 @@ class ProblemRecommender:
                 "title": recommended_problem["title"],
                 "topic": recommended_problem["topic"],
                 "difficulty": recommended_problem["difficulty"],
-            },
+            } if recommended_problem else None,
             "strengths": strengths,
             "weaknesses": weaknesses,
             "topic_priorities": sorted(topic_scores, key=lambda x: x["priority_score"], reverse=True),

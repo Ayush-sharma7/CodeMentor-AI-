@@ -151,6 +151,8 @@ export default function FeedbackModal({ open, onClose }) {
               </p>
             )}
 
+            {submitting && <p role="status" className="text-xs text-indigo-300">Sending your feedback. Please wait…</p>}
+
             <div className="flex justify-end gap-2">
               <button
                 type="button"
@@ -170,7 +172,7 @@ export default function FeedbackModal({ open, onClose }) {
                 ) : (
                   <Send className="w-3.5 h-3.5" aria-hidden="true" />
                 )}
-                Submit
+                {submitting ? 'Sending…' : 'Submit feedback'}
               </button>
             </div>
           </form>

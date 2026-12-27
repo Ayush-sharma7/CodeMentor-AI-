@@ -329,9 +329,17 @@ def _guest_progress() -> List[Dict[str, Any]]:
     ]
 
 
+def _recommend_for_learner(progress: List[Dict[str, Any]], accuracy: float, user_id: str | None = None) -> Dict[str, Any]:
+    return recommender.recommend_next(
+        progress, accuracy,
+        status_map=db.get_problem_status_map(user_id=user_id) if user_id else {},
+        available_ids=db.list_problem_ids(),
+    )
+
+
 def _build_guest_dashboard() -> Dict[str, Any]:
     progress = _guest_progress()
-    rec = recommender.recommend_next(progress, 0.0)
+    rec = _recommend_for_learner(progress, 0.0)
     return {
         "is_authenticated": False,
         "user": {
@@ -743,7 +751,7 @@ def get_dashboard(authorization: Optional[str] = Header(default=None)) -> Dict[s
         return _build_guest_dashboard()
     summary = db.get_dashboard_summary(user_id=user_id)
     summary["is_authenticated"] = True
-    rec = recommender.recommend_next(summary["progress"], summary["stats"]["coding_accuracy"])
+    rec = _recommend_for_learner(summary["progress"], summary["stats"]["coding_accuracy"], user_id)
     summary["recommendation"] = rec
     summary["ai_history"] = db.get_ai_history(limit=8, user_id=user_id)
     summary["rag_documents"] = rag.list_documents()
@@ -1041,7 +1049,7 @@ def export_progress_report(
 ):
     user_id = _require_user_id(authorization)
     summary = db.get_dashboard_summary(user_id=user_id)
-    rec = recommender.recommend_next(summary["progress"], summary["stats"]["coding_accuracy"])
+    rec = _recommend_for_learner(summary["progress"], summary["stats"]["coding_accuracy"], user_id)
     if format == "json":
         return {"report": summary, "recommendation": rec}
 
