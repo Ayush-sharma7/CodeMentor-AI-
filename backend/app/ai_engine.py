@@ -1550,7 +1550,7 @@ class AIMentorEngine:
             anchors = points
         credit_guide = [
             {"index": i, "criterion": point, "full_credit": anchor}
-            for i, (point, anchor) in enumerate(zip(points, anchors))
+            for i, (point, anchor) in enumerate(zip(points, anchors, strict=True))
         ]
         usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "estimated": True}
         if self.use_gemini:

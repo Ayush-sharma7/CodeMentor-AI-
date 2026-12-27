@@ -108,7 +108,7 @@ class ParaphraseContractTests(unittest.TestCase):
         engine.use_gemini = True
         for case in CASES:
             with self.subTest(topic=case["topic"]):
-                def response(prompt, **kwargs):
+                def response(prompt, case=case, **kwargs):
                     answer_index = 0 if case["answers"][0] in prompt else 1
                     self.assertIn("full_credit", prompt)
                     self.assertIn("Rate 2 when its essential meaning is conveyed", prompt)

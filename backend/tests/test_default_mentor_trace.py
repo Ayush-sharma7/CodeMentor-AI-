@@ -6,7 +6,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'backend'))
 
-from app.tracer import trace_python_code
+from app.tracer import trace_python_code  # noqa: E402
 
 
 class DefaultMentorTraceTests(unittest.TestCase):
