@@ -9,13 +9,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 # pyrefly: ignore[missing-import]
-from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .ai_engine import AIMentorEngine
-from .interview_scoring_cache import public_feedback, remember_evaluation, saved_evaluations
+from .interview_scoring_cache import interview_status, public_feedback, remember_evaluation, saved_evaluations
 from .ai_guards import QuotaStoreError, user_quota
 from .analyzer import analyze_code
 from .auth import (
@@ -1525,7 +1525,7 @@ def start_interview(
         },
     )
     return {
-        "session": session,
+        "session": {**session, "evaluation_status": "pending"},
         "provider": picked.get("provider", "demo"),
         "ai_unavailable": bool(picked.get("ai_unavailable", False)),
         "ai_error": picked.get("ai_error"),
@@ -1562,6 +1562,7 @@ def _evaluate_interview_target(
         if previous_answer == answer and stored_feedback.get("scoring_method") == "ai_criteria":
             return {
                 **{k: target[k] for k in ("id", "topic", "difficulty", "question", "score", "verdict", "evaluated_at")},
+                "evaluation_status": interview_status(target),
                 "feedback": ev, "provider": "gemini", "ai_unavailable": False, "ai_error": None,
                 "usage": ev["usage"],
             }
@@ -1606,6 +1607,9 @@ def _evaluate_interview_target(
     saved.pop("user_id", None)
     return {
         **saved,
+        "score": ev["score"],
+        "verdict": ev["verdict"],
+        "evaluation_status": interview_status({**saved, "score": ev["score"], "verdict": ev["verdict"]}),
         "provider": ev.get("provider", "demo"),
         "ai_unavailable": bool(ev.get("ai_unavailable", False)),
         "ai_error": ev.get("ai_error"),
@@ -1629,13 +1633,16 @@ def retry_interview(
 
 @app.get("/api/interview/history")
 def interview_history(
+    response: Response,
     limit: int = Query(12, ge=1, le=50),
     offset: int = Query(0, ge=0),
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
     user_id = _require_user_id(authorization)
     history = db.get_interview_history(limit=limit, user_id=user_id, offset=offset)
     for item in history:
+        item["evaluation_status"] = interview_status(item)
         item.pop("user_answer", None)
         if isinstance(item.get("feedback"), dict):
             item["feedback"] = public_feedback(item["feedback"])

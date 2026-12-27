@@ -947,7 +947,7 @@ describe('AI unavailable badges', () => {
 
     fireEvent.change(screen.getByPlaceholderText(/Type your interview answer/i), { target: { value: 'Use a hashmap for O(n).' } })
     fireEvent.click(screen.getByRole('button', { name: /Evaluate My Answer/i }))
-    await waitFor(() => expect(screen.getByText('70/100')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getAllByText('70/100')).toHaveLength(2))
     expect(screen.getAllByText('AI unavailable').length).toBe(2)
   })
 

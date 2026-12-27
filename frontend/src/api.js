@@ -416,7 +416,7 @@ export const api = {
     retry: (sessionId, options = {}) =>
       request('/interview/retry', { method: 'POST', body: JSON.stringify({ session_id: sessionId }), timeoutMs: 75000, ...options }),
     history: (limit = 12, { offset = 0, ...options } = {}) =>
-      request(`/interview/history?limit=${limit}&offset=${offset}`, options),
+      request(`/interview/history?limit=${limit}&offset=${offset}`, { cache: 'no-store', ...options }),
   },
   knowledge: (options = {}) => request('/knowledge', options),
   addKnowledge: (filename, content) =>

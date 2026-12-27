@@ -7,6 +7,15 @@ def public_feedback(feedback: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in feedback.items() if not key.startswith("_")}
 
 
+def interview_status(row: dict[str, Any]) -> str:
+    """Distinguish a zero score, an unscored evaluation, and a pending session."""
+    if row.get("score") is not None:
+        return "scored"
+    if row.get("evaluated_at") or row.get("verdict"):
+        return "unscored"
+    return "pending"
+
+
 def saved_evaluations(feedback: dict[str, Any], previous_answer: str) -> list[dict[str, Any]]:
     raw = feedback.get("_evaluations", [])
     entries = [

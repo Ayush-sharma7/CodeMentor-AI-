@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { api } from '../api.js'
 import { formatTimer } from '../utils.js'
+import { applyInterviewEvaluation, interviewStatus, mergeInterviewHistory } from '../interviewHistory.js'
 import { useToast } from './ToastContext.jsx'
 
 const TOPICS = [
@@ -50,15 +51,17 @@ export default function InterviewView({ onRefreshDashboard }) {
   const [evalAiError, setEvalAiError] = useState('')
   const [seconds, setSeconds] = useState(0)
   const mountedRef = useRef(true)
+  const historyRevision = useRef(0)
 
   const loadHistory = useCallback(() => {
+    const revision = ++historyRevision.current
     api
       .interview
       .history()
       .then((r) => {
-        if (mountedRef.current) {
+        if (mountedRef.current && revision === historyRevision.current) {
           const rows = Array.isArray(r?.history) ? r.history : []
-          setHistory(rows)
+          setHistory((current) => mergeInterviewHistory(current, rows))
           setHistoryHasMore(rows.length === 12)
         }
       })
@@ -69,12 +72,13 @@ export default function InterviewView({ onRefreshDashboard }) {
 
   const loadMoreHistory = async () => {
     if (loadingMore) return
+    const revision = historyRevision.current
     setLoadingMore(true)
     try {
       const res = await api.interview.history(12, { offset: history.length })
-      if (!mountedRef.current) return
+      if (!mountedRef.current || revision !== historyRevision.current) return
       const rows = Array.isArray(res?.history) ? res.history : []
-      setHistory((current) => [...current, ...rows.filter((row) => !current.some((h) => h.id === row.id))])
+      setHistory((current) => mergeInterviewHistory(current, rows, true))
       setHistoryHasMore(rows.length === 12)
     } catch (err) {
       if (mountedRef.current) toast.error(err?.message || 'Could not load more interviews.')
@@ -89,6 +93,7 @@ export default function InterviewView({ onRefreshDashboard }) {
     try {
       const res = await api.interview.retry(id)
       if (!mountedRef.current) return
+      historyRevision.current += 1
       setHistory((current) => current.map((row) => row.id === id ? { ...row, ...res } : row))
       if (res.score === null || res.score === undefined) {
         toast.error('Grading is still unavailable. You can retry later.')
@@ -108,6 +113,7 @@ export default function InterviewView({ onRefreshDashboard }) {
     loadHistory()
     return () => {
       mountedRef.current = false
+      historyRevision.current += 1
     }
   }, [loadHistory])
 
@@ -152,6 +158,8 @@ export default function InterviewView({ onRefreshDashboard }) {
     try {
       const res = await api.interview.evaluate({ session_id: session.id, answer: answer.trim() })
       if (!mountedRef.current) return
+      historyRevision.current += 1
+      setHistory((current) => applyInterviewEvaluation(current, res, session))
       setEvaluation(res)
       setEvalAiUnavailable(!!res.ai_unavailable)
       setEvalAiError(res.ai_error || '')
@@ -492,11 +500,11 @@ export default function InterviewView({ onRefreshDashboard }) {
                 <div className="flex justify-between items-center gap-2">
                   <span className="font-medium text-indigo-300 truncate">{h.topic}</span>
                   <span className="font-bold text-slate-200 shrink-0 tabular-nums">
-                    {h.score !== null && h.score !== undefined ? `${h.score}/100` : h.evaluated_at ? 'Unscored' : 'Pending'}
+                    {interviewStatus(h) === 'scored' ? `${h.score}/100` : interviewStatus(h) === 'unscored' ? 'Unscored' : 'Pending'}
                   </span>
                 </div>
                 <p className="text-slate-400 line-clamp-2">{h.question}</p>
-                {h.evaluated_at && (h.score === null || h.score === undefined) && (
+                {interviewStatus(h) === 'unscored' && (
                   <button
                     type="button"
                     onClick={() => retryHistoryScore(h.id)}
