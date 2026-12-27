@@ -669,6 +669,13 @@ class LocalDatabase:
         with self._connect() as conn:
             return {row["id"] for row in conn.execute("SELECT id FROM problems")}
 
+    def problem_topic_counts(self) -> Dict[str, int]:
+        with self._connect() as conn:
+            return {
+                row["topic"]: row["count"]
+                for row in conn.execute("SELECT topic, COUNT(*) AS count FROM problems GROUP BY topic")
+            }
+
     def list_problems(self, topic: str | None = None, difficulty: str | None = None) -> List[Dict[str, Any]]:
         query = "SELECT * FROM problems WHERE 1=1"
         params: List[Any] = []

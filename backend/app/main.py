@@ -1121,11 +1121,11 @@ def search_knowledge(
 def list_topics(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     user_id = _get_auth_user_id_or_none(authorization)
     progress = {p["topic"]: p for p in (db.get_progress(user_id=user_id) if user_id else [])}
-    problems = db.list_problems()
+    counts = db.problem_topic_counts()
     out = []
     for t in DSA_TOPICS:
         p = progress.get(t["name"], {})
-        count = sum(1 for pr in problems if pr["topic"] == t["name"])
+        count = counts.get(t["name"], 0)
         out.append(
             {
                 **t,

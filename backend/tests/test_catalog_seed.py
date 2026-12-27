@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.db_supabase import SupabaseDatabase  # noqa: E402
+from app.db_supabase import PROBLEM_DB_COLUMNS, SEED_BATCH_SIZE, SEED_WRITE_TIMEOUT, SupabaseDatabase  # noqa: E402
 from app.dsa_data import DSA_PROBLEMS, DSA_TOPICS  # noqa: E402
 
 
@@ -40,10 +40,22 @@ class CatalogSeedTest(unittest.TestCase):
             status = self.db.seed_problems()
         self.assertTrue(status["ok"])
         self.assertEqual(status["count"], len(self.expected))
-        request.assert_called_once_with(
-            "POST", "problems", params={"on_conflict": "id"}, json_body=DSA_PROBLEMS,
-            prefer="resolution=ignore-duplicates,return=minimal",
-        )
+        expected_batches = (len(DSA_PROBLEMS) + SEED_BATCH_SIZE - 1) // SEED_BATCH_SIZE
+        self.assertEqual(request.call_count, expected_batches)
+        seen_ids = []
+        allowed_cols = set(PROBLEM_DB_COLUMNS)
+        for call in request.call_args_list:
+            args, kwargs = call
+            self.assertEqual(args, ("POST", "problems"))
+            self.assertEqual(kwargs["params"], {"on_conflict": "id"})
+            self.assertEqual(kwargs["prefer"], "resolution=ignore-duplicates,return=minimal")
+            self.assertGreaterEqual(kwargs["timeout"], SEED_WRITE_TIMEOUT)
+            self.assertLessEqual(len(kwargs["json_body"]), SEED_BATCH_SIZE)
+            for row in kwargs["json_body"]:
+                self.assertTrue(set(row.keys()).issubset(allowed_cols))
+                seen_ids.append(row["id"])
+        self.assertEqual(len(seen_ids), len(DSA_PROBLEMS))
+        self.assertEqual(set(seen_ids), self.expected)
 
     def test_seed_does_not_report_success_when_rows_are_missing(self) -> None:
         with patch.object(self.db, "_req"), patch.object(self.db, "list_problem_ids", return_value=set()):
@@ -56,6 +68,12 @@ class CatalogSeedTest(unittest.TestCase):
             self.db._check_seed_state()
         self.assertFalse(self.db.seed_status["ok"])
         self.assertEqual(self.db.seed_status["error"], "unavailable")
+
+    def test_topic_counts_request_only_topic_columns(self) -> None:
+        rows = [{"topic": "Arrays"}, {"topic": "Arrays"}, {"topic": "Strings"}]
+        with patch.object(self.db, "_req", return_value=rows) as request:
+            self.assertEqual(self.db.problem_topic_counts(), {"Arrays": 2, "Strings": 1})
+        request.assert_called_once_with("GET", "problems", params={"select": "topic"})
 
 
 if __name__ == "__main__":

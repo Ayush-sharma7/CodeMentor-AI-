@@ -306,12 +306,9 @@ function AppShell() {
             setAuthUser(null)
           }
         })
-        .finally(() => {
-          if (active) void refreshDashboard()
-        })
-    } else {
-      void refreshDashboard()
     }
+    // Dashboard data and session metadata can load independently.
+    void refreshDashboard()
     return () => {
       active = false
     }

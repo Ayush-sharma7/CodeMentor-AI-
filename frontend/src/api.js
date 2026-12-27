@@ -249,10 +249,45 @@ async function request(path, options = {}) {
   }
 }
 
+function waitForRetry(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      clearTimeout(timer)
+      const err = new Error('Request aborted')
+      err.name = 'AbortError'
+      reject(err)
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort)
+      resolve()
+    }, ms)
+    if (signal?.aborted) abort()
+    else signal?.addEventListener('abort', abort, { once: true })
+  })
+}
+
+// Retry a transient read once within the original timeout budget.
+async function readRequest(path, options = {}) {
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, signal } = options
+  if (timeoutMs <= 0) return request(path, options)
+  const deadline = Date.now() + timeoutMs
+  try {
+    return await request(path, { ...options, timeoutMs: Math.max(1, Math.floor(timeoutMs * 0.6)) })
+  } catch (err) {
+    const transient = err?.isTimeout || err?.isNetworkError || [502, 503, 504].includes(err?.status)
+    const remaining = deadline - Date.now()
+    if (!transient || signal?.aborted || remaining <= 1) throw err
+    await waitForRetry(Math.min(250, Math.floor(remaining / 10)), signal)
+    const retryBudget = deadline - Date.now()
+    if (retryBudget <= 0) throw err
+    return request(path, { ...options, timeoutMs: retryBudget })
+  }
+}
+
 export const api = {
-  health: (options = {}) => request('/health', { timeoutMs: 8000, ...options }),
+  health: (options = {}) => readRequest('/health', { timeoutMs: 8000, ...options }),
   presets: (options = {}) => request('/presets', options),
-  dashboard: (options = {}) => request('/dashboard', { timeoutMs: 12000, ...options }),
+  dashboard: (options = {}) => readRequest('/dashboard', { timeoutMs: 12000, ...options }),
   assistant: (payload, options = {}) =>
     request('/assistant', { method: 'POST', body: JSON.stringify(payload), timeoutMs: 60000, ...options }),
   assistantStream: async (payload, onEvent, options = {}) => {
@@ -344,15 +379,15 @@ export const api = {
   },
   chat: (payload, options = {}) =>
     request('/chat', { method: 'POST', body: JSON.stringify(payload), timeoutMs: 45000, ...options }),
-  topics: (options = {}) => request('/dsa/topics', options),
+  topics: (options = {}) => readRequest('/dsa/topics', options),
   problems: (topic = 'All', difficulty = 'All', options = {}) => {
     const params = new URLSearchParams()
     if (topic && topic !== 'All') params.set('topic', topic)
     if (difficulty && difficulty !== 'All') params.set('difficulty', difficulty)
-    return request(`/dsa/problems?${params.toString()}`, options)
+    return readRequest(`/dsa/problems?${params.toString()}`, options)
   },
-  problem: (id, options = {}) => request(`/dsa/problems/${encodeURIComponent(id)}`, options),
-  searchProblems: (q, options = {}) => request(`/dsa/search?q=${encodeURIComponent(q)}`, options),
+  problem: (id, options = {}) => readRequest(`/dsa/problems/${encodeURIComponent(id)}`, options),
+  searchProblems: (q, options = {}) => readRequest(`/dsa/search?q=${encodeURIComponent(q)}`, options),
   toggleBookmark: (problemId) =>
     request(`/dsa/problems/${encodeURIComponent(problemId)}/bookmark`, { method: 'POST' }),
   bookmarks: (options = {}) => request('/dsa/bookmarks', options),
@@ -372,7 +407,7 @@ export const api = {
   submitQuiz: (payload) =>
     request('/quiz/submit', { method: 'POST', body: JSON.stringify(payload) }),
   roadmap: (level = 'Beginner', options = {}) =>
-    request(`/roadmap?level=${encodeURIComponent(level)}`, options),
+    readRequest(`/roadmap?level=${encodeURIComponent(level)}`, options),
   interview: {
     start: (payload, options = {}) =>
       request('/interview/start', { method: 'POST', body: JSON.stringify(payload), timeoutMs: 45000, ...options }),

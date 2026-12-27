@@ -30,6 +30,12 @@ class CodeMentorAPITest(unittest.TestCase):
     def setUp(self) -> None:
         reset_rate_limits()
 
+    def test_topic_counts_match_available_problems(self) -> None:
+        problems = self.client.get("/api/dsa/problems").json()["problems"]
+        topics = self.client.get("/api/dsa/topics").json()["topics"]
+        for topic in topics:
+            self.assertEqual(topic["problem_count"], sum(p["topic"] == topic["name"] for p in problems))
+
     def test_similar_and_search_results_only_include_available_problems(self) -> None:
         by_title = {p["title"]: p["id"] for p in DSA_PROBLEMS}
         source_id = by_title["Two Sum"]

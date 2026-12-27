@@ -49,6 +49,27 @@ SECURITY_TABLES = (
 
 
 HEALTH_CACHE_TTL_SECONDS = 30.0
+SEED_BATCH_SIZE = 10
+SEED_WRITE_TIMEOUT = 30
+
+# Canonical insertable columns in public.problems (mirrors db.py & supabase_schema.sql)
+PROBLEM_DB_COLUMNS = (
+    "id",
+    "title",
+    "topic",
+    "difficulty",
+    "description",
+    "constraints",
+    "examples",
+    "hints",
+    "starter_code",
+    "solution_code",
+    "solution_explanation",
+    "time_complexity",
+    "space_complexity",
+    "test_cases",
+    "tags",
+)
 
 
 def _sanitize_search(query: str) -> str:
@@ -174,7 +195,15 @@ class SupabaseDatabase:
             raise RuntimeError(f"Supabase schema check failed; missing/unreachable {'; '.join(parts)}")
         return True
 
-    def _req(self, method: str, table: str, params: Dict[str, Any] | None = None, json_body: Any = None, prefer: str | None = None) -> Any:
+    def _req(
+        self,
+        method: str,
+        table: str,
+        params: Dict[str, Any] | None = None,
+        json_body: Any = None,
+        prefer: str | None = None,
+        timeout: int | None = None,
+    ) -> Any:
         headers = dict(self.headers)
         if prefer:
             headers["Prefer"] = prefer
@@ -184,7 +213,7 @@ class SupabaseDatabase:
             params=params,
             json=json_body,
             headers=headers,
-            timeout=self.timeout,
+            timeout=self.timeout if timeout is None else timeout,
         )
         if resp.status_code == 409:
             raise ValueError("Database conflict: record already exists.")
@@ -198,10 +227,21 @@ class SupabaseDatabase:
     def seed_problems(self) -> Dict[str, Any]:
         """Insert missing curated problems without replacing existing rows, then verify."""
         try:
-            self._req(
-                "POST", "problems", params={"on_conflict": "id"}, json_body=DSA_PROBLEMS,
-                prefer="resolution=ignore-duplicates,return=minimal",
-            )
+            payload = [
+                {col: p[col] for col in PROBLEM_DB_COLUMNS if col in p}
+                for p in DSA_PROBLEMS
+            ]
+            write_timeout = max(getattr(self, "timeout", 8), SEED_WRITE_TIMEOUT)
+            for i in range(0, len(payload), SEED_BATCH_SIZE):
+                chunk = payload[i : i + SEED_BATCH_SIZE]
+                self._req(
+                    "POST",
+                    "problems",
+                    params={"on_conflict": "id"},
+                    json_body=chunk,
+                    prefer="resolution=ignore-duplicates,return=minimal",
+                    timeout=write_timeout,
+                )
             self._check_seed_state()
         except Exception as exc:
             self.seed_status = {"ok": False, "count": 0, "error": str(exc)[:200]}
@@ -374,6 +414,14 @@ class SupabaseDatabase:
     def list_problem_ids(self) -> set[str]:
         rows = self._req("GET", "problems", params={"select": "id"}) or []
         return {row["id"] for row in rows}
+
+    def problem_topic_counts(self) -> Dict[str, int]:
+        rows = self._req("GET", "problems", params={"select": "topic"}) or []
+        counts: Dict[str, int] = {}
+        for row in rows:
+            topic = row["topic"]
+            counts[topic] = counts.get(topic, 0) + 1
+        return counts
 
     def list_problems(self, topic: str | None = None, difficulty: str | None = None) -> List[Dict[str, Any]]:
         params: Dict[str, Any] = {"order": "title.asc"}

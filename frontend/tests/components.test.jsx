@@ -642,6 +642,15 @@ describe('AssistantView (AI Workspace)', () => {
 })
 
 describe('DsaLearningView', () => {
+  it('shows problems while topic metadata is still loading', async () => {
+    vi.spyOn(api, 'topics').mockImplementation(() => new Promise(() => {}))
+    vi.spyOn(api, 'problems').mockResolvedValue({
+      problems: [{ id: 'two-sum', title: 'Two Sum', topic: 'Arrays', difficulty: 'Easy' }],
+    })
+    render(<ToastProvider><DsaLearningView /></ToastProvider>)
+    expect(await screen.findByRole('button', { name: /Two Sum/ })).toBeInTheDocument()
+  })
+
   it('clears the previous detail when a similar problem fails to load', async () => {
     vi.spyOn(api, 'topics').mockResolvedValue({ topics: [] })
     vi.spyOn(api, 'problems').mockResolvedValue({

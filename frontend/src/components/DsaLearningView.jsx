@@ -112,27 +112,20 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
   useEffect(() => {
     const startTopic = initialTopic || 'All'
     setSelectedTopic(startTopic)
+    setSelectedDifficulty('All')
     let active = true
-    Promise.allSettled([api.topics(), api.problems(startTopic, 'All')])
-      .then(([tRes, pRes]) => {
-        if (!active) return
-        if (tRes.status === 'fulfilled') {
-          setTopics(Array.isArray(tRes.value?.topics) ? tRes.value.topics : [])
-        }
-        if (pRes.status === 'fulfilled') {
-          setProblems(Array.isArray(pRes.value?.problems) ? pRes.value.problems : [])
-          setLoadError('')
-        } else {
-          setLoadError(pRes.reason?.message || 'Could not load DSA problems.')
-        }
+    api.topics()
+      .then((res) => {
+        if (active) setTopics(Array.isArray(res?.topics) ? res.topics : [])
       })
-      .finally(() => {
-        if (active) setLoadingList(false)
+      .catch(() => {
+        // The problem list remains usable if topic metadata is unavailable.
       })
+    void fetchProblems(startTopic, 'All')
     return () => {
       active = false
     }
-  }, [initialTopic])
+  }, [initialTopic, fetchProblems])
 
   useEffect(() => {
     if (initialProblemId) {
