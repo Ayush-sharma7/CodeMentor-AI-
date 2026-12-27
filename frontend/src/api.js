@@ -413,7 +413,10 @@ export const api = {
       request('/interview/start', { method: 'POST', body: JSON.stringify(payload), timeoutMs: 45000, ...options }),
     evaluate: (payload, options = {}) =>
       request('/interview/evaluate', { method: 'POST', body: JSON.stringify(payload), timeoutMs: 45000, ...options }),
-    history: (limit = 12, options = {}) => request(`/interview/history?limit=${limit}`, options),
+    retry: (sessionId, options = {}) =>
+      request('/interview/retry', { method: 'POST', body: JSON.stringify({ session_id: sessionId }), timeoutMs: 75000, ...options }),
+    history: (limit = 12, { offset = 0, ...options } = {}) =>
+      request(`/interview/history?limit=${limit}&offset=${offset}`, options),
   },
   knowledge: (options = {}) => request('/knowledge', options),
   addKnowledge: (filename, content) =>

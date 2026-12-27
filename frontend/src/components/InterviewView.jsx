@@ -38,6 +38,9 @@ export default function InterviewView({ onRefreshDashboard }) {
   const [answer, setAnswer] = useState('')
   const [evaluation, setEvaluation] = useState(null)
   const [history, setHistory] = useState([])
+  const [historyHasMore, setHistoryHasMore] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [retryingId, setRetryingId] = useState(null)
   const [loading, setLoading] = useState(false)
   const [evaluating, setEvaluating] = useState(false)
   const [error, setError] = useState('')
@@ -53,12 +56,52 @@ export default function InterviewView({ onRefreshDashboard }) {
       .interview
       .history()
       .then((r) => {
-        if (mountedRef.current) setHistory(Array.isArray(r?.history) ? r.history : [])
+        if (mountedRef.current) {
+          const rows = Array.isArray(r?.history) ? r.history : []
+          setHistory(rows)
+          setHistoryHasMore(rows.length === 12)
+        }
       })
       .catch(() => {
         // guest users may not have history
       })
   }, [])
+
+  const loadMoreHistory = async () => {
+    if (loadingMore) return
+    setLoadingMore(true)
+    try {
+      const res = await api.interview.history(12, { offset: history.length })
+      if (!mountedRef.current) return
+      const rows = Array.isArray(res?.history) ? res.history : []
+      setHistory((current) => [...current, ...rows.filter((row) => !current.some((h) => h.id === row.id))])
+      setHistoryHasMore(rows.length === 12)
+    } catch (err) {
+      if (mountedRef.current) toast.error(err?.message || 'Could not load more interviews.')
+    } finally {
+      if (mountedRef.current) setLoadingMore(false)
+    }
+  }
+
+  const retryHistoryScore = async (id) => {
+    if (retryingId) return
+    setRetryingId(id)
+    try {
+      const res = await api.interview.retry(id)
+      if (!mountedRef.current) return
+      setHistory((current) => current.map((row) => row.id === id ? { ...row, ...res } : row))
+      if (res.score === null || res.score === undefined) {
+        toast.error('Grading is still unavailable. You can retry later.')
+      } else {
+        toast.success(`Answer evaluated: ${res.score}/100.`)
+        onRefreshDashboard?.()
+      }
+    } catch (err) {
+      if (mountedRef.current) toast.error(err?.message || 'Could not retry this interview.')
+    } finally {
+      if (mountedRef.current) setRetryingId(null)
+    }
+  }
 
   useEffect(() => {
     mountedRef.current = true
@@ -453,8 +496,24 @@ export default function InterviewView({ onRefreshDashboard }) {
                   </span>
                 </div>
                 <p className="text-slate-400 line-clamp-2">{h.question}</p>
+                {h.evaluated_at && (h.score === null || h.score === undefined) && (
+                  <button
+                    type="button"
+                    onClick={() => retryHistoryScore(h.id)}
+                    disabled={!!retryingId}
+                    className="text-indigo-300 hover:text-indigo-200 disabled:opacity-60 font-semibold"
+                  >
+                    {retryingId === h.id ? 'Retrying...' : 'Retry saved answer'}
+                  </button>
+                )}
               </div>
             ))
+          )}
+          {historyHasMore && (
+            <button type="button" onClick={loadMoreHistory} disabled={loadingMore}
+              className="text-indigo-300 hover:text-indigo-200 disabled:opacity-60 font-semibold">
+              {loadingMore ? 'Loading...' : 'Load more'}
+            </button>
           )}
         </div>
       </div>

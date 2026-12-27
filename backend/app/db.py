@@ -620,12 +620,26 @@ class LocalDatabase:
             "evaluated_at": now,
         }
 
-    def get_interview_history(self, limit: int = 12, user_id: str = "demo-student") -> List[Dict[str, Any]]:
+    def get_interview_session(self, session_id: str, user_id: str) -> Dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM interview_sessions WHERE id = ? AND user_id = ?", (session_id, user_id),
+            ).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        try:
+            result["feedback"] = json.loads(result["feedback"] or "{}")
+        except (TypeError, ValueError):
+            result["feedback"] = {}
+        return result
+
+    def get_interview_history(self, limit: int = 12, user_id: str = "demo-student", offset: int = 0) -> List[Dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT id, topic, difficulty, question, score, verdict, created_at, evaluated_at, feedback, user_answer "
-                "FROM interview_sessions WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
-                (user_id, limit),
+                "FROM interview_sessions WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+                (user_id, limit, offset),
             ).fetchall()
             result = [dict(r) for r in rows]
             for row in result:

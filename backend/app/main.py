@@ -196,6 +196,10 @@ class InterviewEvaluateRequest(BaseModel):
     answer: str = Field("", max_length=4000)
 
 
+class InterviewRetryRequest(BaseModel):
+    session_id: str = Field(..., min_length=1, max_length=64)
+
+
 class SnippetCreateRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=100)
     code: str = Field(..., min_length=1, max_length=MAX_CODE_CHARS)
@@ -1536,11 +1540,16 @@ def evaluate_interview(
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     user_id = _require_user_id(authorization)
-    # Find session before reserving quota so invalid session IDs don't consume slots
-    history = db.get_interview_history(limit=50, user_id=user_id)
-    target = next((h for h in history if h["id"] == req.session_id), None)
+    target = db.get_interview_session(req.session_id, user_id)
     if not target:
         raise HTTPException(status_code=404, detail="Interview session not found.")
+    return _evaluate_interview_target(req, target, user_id, request)
+
+
+def _evaluate_interview_target(
+    req: InterviewEvaluateRequest, target: Dict[str, Any], user_id: str, request: Request,
+    recover_missing_reference: bool = False,
+) -> Dict[str, Any]:
     stored_feedback = target.get("feedback") or {}
     stored_feedback = stored_feedback if isinstance(stored_feedback, dict) else {}
     reference = stored_feedback.get("_reference")
@@ -1559,10 +1568,26 @@ def evaluate_interview(
     else:
         subject = _reserve_ai_quota_or_raise(request, user_id)
         _t0 = _time.perf_counter()
+        reference_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "estimated": False}
+        if recover_missing_reference and (
+            not isinstance(reference, dict) or len(reference.get("key_points") or []) < 2
+        ):
+            reference, reference_usage = ai_engine.recover_interview_reference(
+                target["topic"], target["difficulty"], target["question"],
+            )
+            if not reference:
+                _add_ai_quota_tokens_safe(subject, reference_usage.get("total_tokens", 0))
+                raise HTTPException(status_code=503, detail="Grading criteria are temporarily unavailable. Please retry later.")
         ev = ai_engine.evaluate_interview_answer(
             topic=target["topic"], difficulty=target["difficulty"], question=target["question"],
             user_answer=req.answer, reference=reference,
         )
+        usage = ev.get("usage") or {}
+        ev["usage"] = {
+            **{key: int(usage.get(key) or 0) + int(reference_usage.get(key) or 0)
+               for key in ("prompt_tokens", "completion_tokens", "total_tokens")},
+            "estimated": bool(usage.get("estimated") or reference_usage.get("estimated")),
+        }
         _tok = ev.get("usage", {}).get("total_tokens", 0)
         _add_ai_quota_tokens_safe(subject, _tok)
         metrics.record_ai(round((_time.perf_counter() - _t0) * 1000, 1), _tok, cache_hit=False)
@@ -1577,6 +1602,8 @@ def evaluate_interview(
     )
     if isinstance(saved.get("feedback"), dict):
         saved["feedback"] = public_feedback(saved["feedback"])
+    saved.pop("user_answer", None)
+    saved.pop("user_id", None)
     return {
         **saved,
         "provider": ev.get("provider", "demo"),
@@ -1586,13 +1613,28 @@ def evaluate_interview(
     }
 
 
+@app.post("/api/interview/retry")
+def retry_interview(
+    req: InterviewRetryRequest, request: Request, authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    user_id = _require_user_id(authorization)
+    target = db.get_interview_session(req.session_id, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="Interview session not found.")
+    if not target.get("evaluated_at") or target.get("score") is not None or not (target.get("user_answer") or "").strip():
+        raise HTTPException(status_code=409, detail="This interview has no unscored answer to retry.")
+    answer = InterviewEvaluateRequest(session_id=req.session_id, answer=target["user_answer"])
+    return _evaluate_interview_target(answer, target, user_id, request, recover_missing_reference=True)
+
+
 @app.get("/api/interview/history")
 def interview_history(
     limit: int = Query(12, ge=1, le=50),
+    offset: int = Query(0, ge=0),
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     user_id = _require_user_id(authorization)
-    history = db.get_interview_history(limit=limit, user_id=user_id)
+    history = db.get_interview_history(limit=limit, user_id=user_id, offset=offset)
     for item in history:
         item.pop("user_answer", None)
         if isinstance(item.get("feedback"), dict):

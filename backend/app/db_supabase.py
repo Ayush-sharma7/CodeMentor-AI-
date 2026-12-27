@@ -577,8 +577,14 @@ class SupabaseDatabase:
         self._touch_streak(user_id)
         return rows[0]
 
-    def get_interview_history(self, limit: int = 12, user_id: str = "demo-student") -> List[Dict[str, Any]]:
-        return self._req("GET", "interview_sessions", params={"user_id": f"eq.{_to_uuid(user_id)}", "order": "created_at.desc", "limit": limit}) or []
+    def get_interview_session(self, session_id: str, user_id: str) -> Dict[str, Any] | None:
+        rows = self._req("GET", "interview_sessions", params={
+            "id": f"eq.{session_id}", "user_id": f"eq.{_to_uuid(user_id)}", "limit": 1,
+        }) or []
+        return rows[0] if rows else None
+
+    def get_interview_history(self, limit: int = 12, user_id: str = "demo-student", offset: int = 0) -> List[Dict[str, Any]]:
+        return self._req("GET", "interview_sessions", params={"user_id": f"eq.{_to_uuid(user_id)}", "order": "created_at.desc,id.desc", "limit": limit, "offset": offset}) or []
 
     def create_snippet(self, user_id: str, title: str, code: str, topic: str = "General", notes: str = "", is_favorite: bool = False) -> Dict[str, Any]:
         rows = self._req("POST", "saved_snippets", json_body={"id": str(uuid.uuid4()), "user_id": _to_uuid(user_id), "title": title.strip()[:100] or "Untitled", "topic": topic[:40], "code": code[:20000], "notes": notes[:500], "is_favorite": is_favorite, "created_at": _now_iso()}) or []

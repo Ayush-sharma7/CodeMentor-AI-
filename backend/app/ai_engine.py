@@ -48,6 +48,12 @@ class InterviewQuestionOutput(BaseModel):
     sample_solution: str = Field(min_length=10, max_length=4000)
 
 
+class InterviewReferenceOutput(BaseModel):
+    key_points: List[str] = Field(min_length=2, max_length=8)
+    full_credit_anchors: List[str] = Field(min_length=2, max_length=8)
+    sample_solution: str = Field(min_length=10, max_length=4000)
+
+
 class CriterionAssessment(BaseModel):
     index: int = Field(strict=True, ge=0)
     rating: int = Field(strict=True, ge=0, le=2)
@@ -1354,11 +1360,12 @@ class AIMentorEngine:
                 continue
             if any(isinstance(v, list) and any(isinstance(s, str) and not s.strip() for s in v) for v in values.values()):
                 continue
-            if isinstance(result, InterviewQuestionOutput):
+            if isinstance(result, (InterviewQuestionOutput, InterviewReferenceOutput)):
                 if len({s.strip().casefold() for s in result.key_points}) < 2:
                     continue
                 if len(result.full_credit_anchors) != len(result.key_points):
                     continue
+            if isinstance(result, InterviewQuestionOutput):
                 if excluded and result.question.strip().casefold() in excluded:
                     continue
             if validate and not validate(result):
@@ -1368,6 +1375,27 @@ class AIMentorEngine:
                 continue
             return result, usage
         return None, usage
+
+    def recover_interview_reference(self, topic: str, difficulty: str, question: str):
+        """Build missing criteria from the question alone for older saved sessions."""
+        banks = [HR_INTERVIEW_BANK, *INTERVIEW_BANK.values()]
+        curated = next((q for bank in banks for q in bank if q["question"] == question), None)
+        empty_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "estimated": True}
+        if curated:
+            points = curated.get("criteria", curated["key_points"])
+            return {"key_points": points, "full_credit_anchors": points,
+                    "sample_solution": curated["sample_solution"]}, empty_usage
+        if not self.use_gemini:
+            return None, empty_usage
+        prompt = (
+            f"Create an interview grading reference for a {difficulty} {topic} question. "
+            "Describe two to eight independent essential answer criteria, a full-credit anchor "
+            "for each criterion in the same order, and a concise sample solution. "
+            "Accept equivalent valid approaches. Base the reference only on the question.\n"
+            f"{fence_untrusted('question', question)}"
+        )
+        result, usage = self._interview_json(prompt, InterviewReferenceOutput)
+        return (result.model_dump() if isinstance(result, InterviewReferenceOutput) else None), usage
 
     def pick_interview_question(
         self,
