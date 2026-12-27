@@ -21,6 +21,7 @@ from app import auth as auth_mod  # noqa: E402
 from app import db_supabase as db_supabase_mod  # noqa: E402
 from app import main as main_mod  # noqa: E402
 from app import sandbox as sb_mod  # noqa: E402
+from app.dsa_data import DSA_PROBLEMS  # noqa: E402
 from app.middleware import reset_rate_limits  # noqa: E402
 
 
@@ -234,7 +235,12 @@ class FinalSecurityAuditTest(unittest.TestCase):
         def fake_request(method, url, params=None, json=None, headers=None, timeout=None):
             table = url.split("/rest/v1/")[-1]
             resp = MagicMock()
-            if method == "GET":
+            if method == "GET" and table == "problems":
+                rows = [{"id": p["id"]} for p in DSA_PROBLEMS]
+                resp.status_code = 200
+                resp.text = "[]"
+                resp.json.return_value = rows
+            elif method == "GET":
                 resp.status_code = 200
                 resp.text = "[]"
                 resp.json.return_value = []

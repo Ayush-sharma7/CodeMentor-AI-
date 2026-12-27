@@ -24,6 +24,7 @@ from app import middleware as mw_mod  # noqa: E402
 from app import sandbox as sb_mod  # noqa: E402
 from app.ai_guards import UserAIQuota  # noqa: E402
 from app.db import LocalDatabase  # noqa: E402
+from app.dsa_data import DSA_PROBLEMS  # noqa: E402
 from app.main import app  # noqa: E402
 
 
@@ -307,7 +308,7 @@ class SecurityP1P2Test(unittest.TestCase):
             )
             self.assertEqual(writes, [], "Cold start must not run problem upserts when seed_on_init=False")
             self.assertFalse(sdb.seed_status["ok"])
-            self.assertIn("empty", sdb.seed_status["error"].lower())
+            self.assertIn("incomplete", sdb.seed_status["error"].lower())
 
     def test_ai_assistant_and_stream_survive_history_write_failure(self) -> None:
         from app import main as main_mod
@@ -393,8 +394,9 @@ class SecurityP1P2Test(unittest.TestCase):
                 resp.text = str(payload)
                 resp.json.return_value = payload
             elif table == "problems":
-                resp.text = '[{"id":"two-sum"}]'
-                resp.json.return_value = [{"id": "two-sum"}]
+                rows = [{"id": p["id"]} for p in DSA_PROBLEMS]
+                resp.text = "[]"
+                resp.json.return_value = rows
             else:
                 resp.text = "true"
                 resp.json.return_value = True

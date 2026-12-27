@@ -169,7 +169,7 @@ class Phase1SecurityTests(unittest.TestCase):
                      main_mod.ai_engine,
                      "_call_gemini",
                      return_value=(
-                         '[{"id":"g1","topic":"Arrays","question":"Q?","options":["A","B","C","D"],"answer_index":0,"explanation":"E"}]',
+                         '{"questions":[{"topic":"Arrays","question_type":"mcq","question":"Q?","options":["A","B","C","D"],"answer_index":0,"explanation":"E"}]}',
                          real_usage,
                      ),
                  ):
@@ -183,7 +183,7 @@ class Phase1SecurityTests(unittest.TestCase):
                      main_mod.ai_engine,
                      "_call_gemini",
                      return_value=(
-                         '{"question":"Explain hashing","hint":"O(1)","key_points":["hash"],"sample_solution":"dict"}',
+                         '{"question":"Explain hashing and collision handling","hint":"Use O(1) lookup","key_points":["hash function","collision handling"],"full_credit_anchors":["amortized O(1)","load factor"],"sample_solution":"Use a Python dict backed by a hash table."}',
                          {"prompt_tokens": 50, "completion_tokens": 70, "total_tokens": 120, "estimated": False},
                      ),
                  ):
@@ -266,12 +266,12 @@ class Phase1SecurityTests(unittest.TestCase):
         gemini_calls = []
         call_lock = threading.Lock()
 
-        def slow_gemini(prompt: str, model_name: str | None = None):
+        def slow_gemini(prompt: str, model_name: str | None = None, **_kwargs):
             with call_lock:
                 gemini_calls.append(1)
             main_mod._time.sleep(0.08)
             return (
-                '[{"id":"c1","topic":"Arrays","question":"Q?","options":["A","B","C","D"],"answer_index":0,"explanation":"E"}]',
+                '{"questions":[{"topic":"Arrays","question_type":"mcq","question":"Q?","options":["A","B","C","D"],"answer_index":0,"explanation":"E"}]}',
                 {"prompt_tokens": 40, "completion_tokens": 60, "total_tokens": 100, "estimated": False},
             )
 
