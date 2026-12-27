@@ -23,6 +23,19 @@ INTERVIEW_BANK: Dict[str, List[Dict[str, Any]]] = {
     ],
     "Strings": [
         {
+            "id": "strings-remove-vowels",
+            "difficulty": "Beginner",
+            "question": "Write a Python function that takes a string and returns a new string with all vowels removed.",
+            "criteria": [
+                "Visit each input character or use an equivalent filter",
+                "Exclude vowels in both uppercase and lowercase",
+                "Return the remaining characters as a string in their original order",
+            ],
+            "hint": "Consider a case-insensitive vowel check and joining the remaining characters.",
+            "key_points": ["Visit each character", "Exclude vowels in either case", "Join remaining characters in order"],
+            "sample_solution": "Return ''.join(c for c in s if c.lower() not in 'aeiou').",
+        },
+        {
             "difficulty": "Beginner",
             "question": "Why is concatenating strings with `+=` inside a loop inefficient in Python, and what is the Pythonic alternative?",
             "criteria": ['Explain Python string immutability and repeated copying', 'Describe collecting chunks and joining them once', 'Compare the time costs of repeated concatenation and join'],

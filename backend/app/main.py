@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .ai_engine import AIMentorEngine
+from .interview_scoring_cache import public_feedback, remember_evaluation, saved_evaluations
 from .ai_guards import QuotaStoreError, user_quota
 from .analyzer import analyze_code
 from .auth import (
@@ -159,6 +160,7 @@ class InterviewStartRequest(BaseModel):
     topic: str = Field("Arrays", max_length=60)
     difficulty: str = Field("Beginner", pattern="^(Beginner|Intermediate|Advanced)$")
     interview_mode: str = Field("technical", pattern="^(technical|hr|mixed)$")
+    question_id: Optional[str] = Field(default=None, max_length=64)
 
 
 class AIFeedbackRequest(BaseModel):
@@ -1493,12 +1495,16 @@ def start_interview(
         exclude = [h.get("question", "") for h in recent if h.get("topic") in (req.topic, "HR / Behavioral")]
     else:
         exclude = [h.get("question", "") for h in recent if h.get("topic") == req.topic]
-    picked = ai_engine.pick_interview_question(
-        topic=req.topic,
-        difficulty=req.difficulty,
-        exclude_questions=exclude,
-        interview_mode=req.interview_mode,
-    )
+    try:
+        picked = ai_engine.pick_interview_question(
+            topic=req.topic,
+            difficulty=req.difficulty,
+            exclude_questions=exclude,
+            interview_mode=req.interview_mode,
+            question_id=req.question_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     _tok = picked.get("usage", {}).get("total_tokens", 0)
     _add_ai_quota_tokens_safe(subject, _tok)
     metrics.record_ai(round((_time.perf_counter() - _t0) * 1000, 1), _tok, cache_hit=False)
@@ -1536,40 +1542,41 @@ def evaluate_interview(
     if not target:
         raise HTTPException(status_code=404, detail="Interview session not found.")
     stored_feedback = target.get("feedback") or {}
-    if (
-        isinstance(stored_feedback, dict)
-        and stored_feedback.get("scoring_method") == "ai_criteria"
-        and (target.get("user_answer") or "").strip() == req.answer.strip()
-    ):
-        feedback = {k: v for k, v in stored_feedback.items() if k != "_reference"}
-        return {
-            **{k: target[k] for k in ("id", "topic", "difficulty", "question", "score", "verdict", "evaluated_at")},
-            "feedback": feedback, "provider": "gemini", "ai_unavailable": False, "ai_error": None,
-            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "estimated": False},
-        }
-    subject = _reserve_ai_quota_or_raise(request, user_id)
-    _t0 = _time.perf_counter()
-    reference = stored_feedback.get("_reference") if isinstance(stored_feedback, dict) else None
-    ev = ai_engine.evaluate_interview_answer(
-        topic=target["topic"],
-        difficulty=target["difficulty"],
-        question=target["question"],
-        user_answer=req.answer,
-        reference=reference,
-    )
-    _tok = ev.get("usage", {}).get("total_tokens", 0)
-    _add_ai_quota_tokens_safe(subject, _tok)
-    metrics.record_ai(round((_time.perf_counter() - _t0) * 1000, 1), _tok, cache_hit=False)
+    stored_feedback = stored_feedback if isinstance(stored_feedback, dict) else {}
+    reference = stored_feedback.get("_reference")
+    previous_answer = (target.get("user_answer") or "").strip()
+    entries = saved_evaluations(stored_feedback, previous_answer)
+    answer = req.answer.strip()
+    cached = next((e["feedback"] for e in entries if e["answer"] == answer), None)
+    if cached:
+        ev = {**cached, "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "estimated": False}}
+        if previous_answer == answer and stored_feedback.get("scoring_method") == "ai_criteria":
+            return {
+                **{k: target[k] for k in ("id", "topic", "difficulty", "question", "score", "verdict", "evaluated_at")},
+                "feedback": ev, "provider": "gemini", "ai_unavailable": False, "ai_error": None,
+                "usage": ev["usage"],
+            }
+    else:
+        subject = _reserve_ai_quota_or_raise(request, user_id)
+        _t0 = _time.perf_counter()
+        ev = ai_engine.evaluate_interview_answer(
+            topic=target["topic"], difficulty=target["difficulty"], question=target["question"],
+            user_answer=req.answer, reference=reference,
+        )
+        _tok = ev.get("usage", {}).get("total_tokens", 0)
+        _add_ai_quota_tokens_safe(subject, _tok)
+        metrics.record_ai(round((_time.perf_counter() - _t0) * 1000, 1), _tok, cache_hit=False)
+    entries = remember_evaluation(entries, answer, ev)
     saved = db.save_interview_evaluation(
         session_id=req.session_id,
         user_id=user_id,
         user_answer=req.answer,
         score=ev["score"],
         verdict=ev["verdict"],
-        feedback={**ev, **({"_reference": reference} if reference else {})},
+        feedback={**ev, "_evaluations": entries[-6:], **({"_reference": reference} if reference else {})},
     )
     if isinstance(saved.get("feedback"), dict):
-        saved["feedback"] = {k: v for k, v in saved["feedback"].items() if k != "_reference"}
+        saved["feedback"] = public_feedback(saved["feedback"])
     return {
         **saved,
         "provider": ev.get("provider", "demo"),
@@ -1589,7 +1596,7 @@ def interview_history(
     for item in history:
         item.pop("user_answer", None)
         if isinstance(item.get("feedback"), dict):
-            item["feedback"] = {k: v for k, v in item["feedback"].items() if k != "_reference"}
+            item["feedback"] = public_feedback(item["feedback"])
     return {"history": history}
 
 

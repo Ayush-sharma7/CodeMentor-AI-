@@ -1375,9 +1375,21 @@ class AIMentorEngine:
         difficulty: str = "Beginner",
         exclude_questions: List[str] | None = None,
         interview_mode: str = "technical",
+        question_id: str | None = None,
     ) -> Dict[str, Any]:
         """Generate or select a Python/HR/Mixed interview question tailored to topic & difficulty."""
         mode = (interview_mode or "technical").strip().lower()
+        if question_id:
+            curated = next((q for q in INTERVIEW_BANK.get(topic, []) if q.get("id") == question_id), None)
+            if not curated or mode != "technical" or curated["difficulty"] != difficulty:
+                raise ValueError("The curated question does not match the requested topic, mode, and difficulty.")
+            points = curated.get("criteria", curated["key_points"])
+            return {
+                **curated, "topic": topic, "interview_mode": mode,
+                "key_points": points, "full_credit_anchors": points,
+                "provider": "curated", "ai_unavailable": False, "ai_error": None,
+                "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "estimated": True},
+            }
         if mode == "hr" or (mode == "mixed" and len(exclude_questions or []) % 2 == 1):
             bank = HR_INTERVIEW_BANK
             eff_topic = "HR / Behavioral"
