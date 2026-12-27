@@ -100,6 +100,8 @@ class ParaphraseContractTests(unittest.TestCase):
         )
         self.assertEqual(result["score"], 100)
         self.assertEqual(engine._call_gemini.call_count, 2)
+        retry_prompt = engine._call_gemini.call_args_list[1].args[0]
+        self.assertIn("Lowercasing or a case-insensitive vowel check covers both cases", retry_prompt)
 
     def test_equivalent_ratings_are_scored_equally_with_credit_anchors(self):
         engine = AIMentorEngine.__new__(AIMentorEngine)

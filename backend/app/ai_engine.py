@@ -1311,6 +1311,7 @@ class AIMentorEngine:
     def _interview_json(
         self, prompt: str, schema: type[BaseModel], excluded: set[str] | None = None,
         validate: Callable[[BaseModel], bool] | None = None,
+        validation_feedback: Callable[[], str] | None = None,
     ) -> tuple[BaseModel | None, Dict[str, Any]]:
         """Try the fast model first within a shared interview budget."""
         usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "estimated": False}
@@ -1319,13 +1320,14 @@ class AIMentorEngine:
         models = list(dict.fromkeys(m for m in (GEMINI_LITE_MODEL, GEMINI_MODEL) if m))
         if grading and models:
             models.append(models[-1])
+        attempt_prompt = prompt
         for attempt, model_name in enumerate(models, 1):
             remaining_ms = int((deadline - time.monotonic()) * 1000)
             if remaining_ms < (2000 if grading else 250):
                 break
             started = time.monotonic()
             raw, real_usage = self._call_gemini(
-                prompt, model_name=model_name, response_schema=schema,
+                attempt_prompt, model_name=model_name, response_schema=schema,
                 timeout_ms=min(14000 if grading else 11000, remaining_ms),
             )
             logger.info("Interview model=%s attempt=%d elapsed_ms=%d", model_name, attempt, (time.monotonic() - started) * 1000)
@@ -1344,6 +1346,8 @@ class AIMentorEngine:
             except (ValidationError, ValueError, TypeError):
                 logger.warning("Interview model=%s attempt=%d result=%s", model_name, attempt,
                                "invalid_response" if raw else "no_response")
+                if raw:
+                    attempt_prompt = prompt + "\nReturn every required field using the requested schema."
                 continue
             values = result.model_dump()
             if any(isinstance(v, str) and not v.strip() for v in values.values()):
@@ -1358,7 +1362,9 @@ class AIMentorEngine:
                 if excluded and result.question.strip().casefold() in excluded:
                     continue
             if validate and not validate(result):
-                logger.warning("Interview model=%s attempt=%d result=failed_validation", model_name, attempt)
+                reason = validation_feedback() if validation_feedback else "invalid_assessment"
+                logger.warning("Interview model=%s attempt=%d result=%s", model_name, attempt, reason)
+                attempt_prompt = prompt + "\nPrevious assessment failed validation: " + reason + ". Correct this and return the complete assessment."
                 continue
             return result, usage
         return None, usage
@@ -1540,17 +1546,23 @@ class AIMentorEngine:
                 and ("vowel" in normalized_answer or "aeiou" in normalized_answer)
                 and bool(re.search(r"lowercase|lower.case|\.lower\(\)|case.insensitive|ignoring case", normalized_answer))
             )
+            validation_reason = "invalid_assessment"
 
             def valid_assessment(result: BaseModel) -> bool:
+                nonlocal validation_reason
                 if not isinstance(result, InterviewAssessmentOutput):
+                    validation_reason = "Return an interview assessment"
                     return False
                 if sorted(c.index for c in result.criteria) != list(range(len(points))):
+                    validation_reason = "Include each criterion index exactly once"
                     return False
                 for c in result.criteria:
                     evidence = " ".join(c.evidence.casefold().split())
                     if c.rating == 1 and not any(s.strip() for s in c.missing_elements):
+                        validation_reason = "For partial credit name a specific missing essential element"
                         return False
                     if c.rating != 1 and c.missing_elements:
+                        validation_reason = "Use an empty missing_elements list for ratings 0 and 2"
                         return False
                     criterion = points[c.index].casefold()
                     if (
@@ -1558,15 +1570,23 @@ class AIMentorEngine:
                         and "vowel" in criterion and ("uppercase" in criterion or "case" in criterion)
                         and all(re.search(r"upper|lower|case", s.casefold()) for s in c.missing_elements)
                     ):
-                        # A case-normalized vowel comparison already covers both cases.
+                        validation_reason = (
+                            "Lowercasing or a case-insensitive vowel check covers both cases. "
+                            "Do not mark case handling missing when the answer describes it"
+                        )
                         return False
                     if c.rating > 0 and (len(evidence) < 3 or evidence not in normalized_answer):
+                        validation_reason = "Copy a contiguous exact excerpt of the answer for each positive rating"
                         return False
                     if evidence and evidence not in normalized_answer:
+                        validation_reason = "Copy evidence verbatim from the candidate answer or leave it empty for rating 0"
                         return False
                 return True
 
-            parsed, usage = self._interview_json(prompt, InterviewAssessmentOutput, validate=valid_assessment)
+            parsed, usage = self._interview_json(
+                prompt, InterviewAssessmentOutput, validate=valid_assessment,
+                validation_feedback=lambda: validation_reason,
+            )
             if isinstance(parsed, InterviewAssessmentOutput):
                 assessments = sorted(parsed.criteria, key=lambda c: c.index)
                 score = round(100 * sum(c.rating for c in assessments) / (2 * len(points)))
