@@ -12,6 +12,7 @@ sys.path.insert(0, str(BACKEND))
 from app.ai_engine import AIMentorEngine  # noqa: E402
 from app.ai_guards import detect_prompt_injection  # noqa: E402
 from app.config import KNOWLEDGE_BASE_DIR  # noqa: E402
+from app.learning_bank import HR_INTERVIEW_BANK, INTERVIEW_BANK  # noqa: E402
 from app.rag import LocalRAGEngine  # noqa: E402
 from app.sandbox import execute_python  # noqa: E402
 from app.tracer import trace_python_code  # noqa: E402
@@ -102,15 +103,30 @@ def main() -> None:
 
         if cat == "interview_eval":
             correct_total += 1
+            question = case.get("question", "Sample question")
+            if "curated_question_index" in case:
+                bank = HR_INTERVIEW_BANK if case["topic"].casefold() == "hr / behavioral" else INTERVIEW_BANK.get(case["topic"], [])
+                idx = case["curated_question_index"]
+                if 0 <= idx < len(bank):
+                    question = bank[idx]["question"]
             ev = ai.evaluate_interview_answer(
                 topic=case["topic"],
                 difficulty=case["difficulty"],
-                question="Sample question",
+                question=question,
                 user_answer=case["answer"],
             )
             ms = round((time.perf_counter() - t0) * 1000, 1)
             latencies.append(ms)
-            passed = isinstance(ev.get("score"), int) and ev["score"] >= case["min_score"] and isinstance(ev.get("rubric"), dict)
+            if not ai.use_gemini and case.get("offline_unscored"):
+                passed = (
+                    ev.get("score") is None
+                    and ev.get("scoring_method") == "unscored"
+                    and isinstance(ev.get("rubric"), dict)
+                    and ev["rubric"].get("method") == "unassessed"
+                    and bool(ev.get("sample_solution"))
+                )
+            else:
+                passed = isinstance(ev.get("score"), int) and ev["score"] >= case["min_score"] and isinstance(ev.get("rubric"), dict)
             if passed:
                 correct_hits += 1
             results.append({"id": case["id"], "category": cat, "passed": passed, "ms": ms})
