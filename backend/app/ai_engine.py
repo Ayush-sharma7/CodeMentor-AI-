@@ -1503,7 +1503,9 @@ class AIMentorEngine:
             equivalence_example = (
                 "For example, 'filter out vowels ignoring case and join the rest' conveys the same ideas as "
                 "'keep characters whose lowercase form is not a vowel, then join them'. "
-                "Both earn full credit for those ideas. "
+                "Both earn full credit for those ideas. Converting each character to lowercase before "
+                "checking membership in the vowel set handles uppercase and lowercase input. "
+                "Do not mark uppercase handling missing when that conversion is described. "
             ) if topic.casefold() == "strings" else ""
             prompt = (
                 f"Evaluate this {difficulty} interview answer for topic {topic}. "
@@ -1525,6 +1527,11 @@ class AIMentorEngine:
                 f"{fence_untrusted('candidate_answer', ans_clean)}"
             )
             normalized_answer = " ".join(ans_clean.casefold().split())
+            handles_vowel_case = (
+                topic.casefold() == "strings"
+                and ("vowel" in normalized_answer or "aeiou" in normalized_answer)
+                and bool(re.search(r"lowercase|lower.case|\.lower\(\)|case.insensitive|ignoring case", normalized_answer))
+            )
 
             def valid_assessment(result: BaseModel) -> bool:
                 if not isinstance(result, InterviewAssessmentOutput):
@@ -1536,6 +1543,14 @@ class AIMentorEngine:
                     if c.rating == 1 and not any(s.strip() for s in c.missing_elements):
                         return False
                     if c.rating != 1 and c.missing_elements:
+                        return False
+                    criterion = points[c.index].casefold()
+                    if (
+                        handles_vowel_case and c.rating == 1
+                        and "vowel" in criterion and ("uppercase" in criterion or "case" in criterion)
+                        and all(re.search(r"upper|lower|case", s.casefold()) for s in c.missing_elements)
+                    ):
+                        # A case-normalized vowel comparison already covers both cases.
                         return False
                     if c.rating > 0 and (len(evidence) < 3 or evidence not in normalized_answer):
                         return False

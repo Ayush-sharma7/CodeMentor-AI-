@@ -60,6 +60,28 @@ def reference_for(case):
 
 
 class ParaphraseContractTests(unittest.TestCase):
+    def test_case_normalization_cannot_be_marked_missing_without_retry(self):
+        engine = AIMentorEngine.__new__(AIMentorEngine)
+        engine.use_gemini = True
+        case = CASES[0]
+        bad = {
+            "criteria": [
+                {"index": 0, "rating": 2, "evidence": "Loop over the characters", "missing_elements": []},
+                {"index": 1, "rating": 1, "evidence": "whose lowercase form is not in 'aeiou'",
+                 "missing_elements": ["Check for uppercase vowels"]},
+                {"index": 2, "rating": 2, "evidence": "join the kept characters into a string", "missing_elements": []},
+            ],
+            "strengths": [], "mistakes": [], "improvements": ["Consider empty input."],
+        }
+        good = json.loads(json.dumps(bad))
+        good["criteria"][1].update(rating=2, missing_elements=[])
+        engine._call_gemini = Mock(side_effect=[(json.dumps(bad), {}), (json.dumps(good), {})])
+        result = engine.evaluate_interview_answer(
+            case["topic"], "Beginner", case["question"], case["answers"][0], reference_for(case),
+        )
+        self.assertEqual(result["score"], 100)
+        self.assertEqual(engine._call_gemini.call_count, 2)
+
     def test_equivalent_ratings_are_scored_equally_with_credit_anchors(self):
         engine = AIMentorEngine.__new__(AIMentorEngine)
         engine.use_gemini = True
