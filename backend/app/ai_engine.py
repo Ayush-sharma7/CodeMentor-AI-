@@ -324,6 +324,7 @@ class AIMentorEngine:
 
     def _call_gemini(
         self, prompt: str, model_name: str | None = None, response_schema: type[BaseModel] | None = None,
+        timeout_ms: int = 15000,
     ) -> tuple[str | None, Dict[str, Any] | None]:
         if not self.use_gemini:
             return None, None
@@ -332,7 +333,7 @@ class AIMentorEngine:
             if _GENAI_V2 and self._client is not None:
                 config = (
                     {"response_mime_type": "application/json", "response_schema": response_schema,
-                     "http_options": {"timeout": 15000}}
+                     "http_options": {"timeout": timeout_ms, "retry_options": {"attempts": 1}}}
                     if response_schema else None
                 )
                 kwargs = {"config": config} if config else {}
@@ -343,7 +344,7 @@ class AIMentorEngine:
                     {"response_mime_type": "application/json", "response_schema": response_schema.model_json_schema()}
                     if response_schema else None
                 )
-                kwargs = {"generation_config": config, "request_options": {"timeout": 15}} if config else {}
+                kwargs = {"generation_config": config, "request_options": {"timeout": timeout_ms / 1000}} if config else {}
                 resp = model.generate_content(prompt, **kwargs)
             text = getattr(resp, "text", None)
             return text, self._extract_usage(resp)
@@ -1182,11 +1183,11 @@ class AIMentorEngine:
         ai_error = None
         usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "estimated": False}
         if self.use_gemini and not detect_prompt_injection(topic):
-            try:
-                rag_ctx = "\n".join(r["content"][:300] for r in self.rag.retrieve(f"{topic} python", top_k=2))
-            except Exception as exc:
-                logger.warning("Quiz context retrieval failed: %s", exc)
-                rag_ctx = ""
+            # Topic summaries are local and avoid a potentially remote embedding request.
+            rag_ctx = "\n".join(
+                f"{t['name']}: {t['summary']}" for t in DSA_TOPICS
+                if topic == "Mixed" or t["name"].casefold() == topic.casefold()
+            )
             type_hint = f"Use question_type '{q_type}'." if q_type != "mixed" else (
                 "Mix question types: mcq, predict_output, find_bug, complexity, conceptual."
             )
@@ -1200,8 +1201,17 @@ class AIMentorEngine:
                 f"Choose topic from: {', '.join(t['name'] for t in DSA_TOPICS)}. "
                 "Use unique questions and exactly one correct answer per question."
             )
-            for model_name in dict.fromkeys(m for m in (GEMINI_MODEL, GEMINI_LITE_MODEL) if m):
-                raw, real_usage = self._call_gemini(prompt, model_name=model_name, response_schema=GeneratedQuiz)
+            deadline = time.monotonic() + 16
+            for model_name in dict.fromkeys(m for m in (GEMINI_LITE_MODEL, GEMINI_MODEL) if m):
+                remaining_ms = int((deadline - time.monotonic()) * 1000)
+                if remaining_ms < 250:
+                    break
+                attempt_timeout = min(11000, remaining_ms)
+                started = time.monotonic()
+                raw, real_usage = self._call_gemini(
+                    prompt, model_name=model_name, response_schema=GeneratedQuiz, timeout_ms=attempt_timeout,
+                )
+                logger.info("Quiz model=%s elapsed_ms=%d", model_name, (time.monotonic() - started) * 1000)
                 if real_usage:
                     for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
                         usage[key] += int(real_usage.get(key) or 0)

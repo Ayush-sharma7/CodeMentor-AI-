@@ -23,13 +23,14 @@ class QuizGenerationTests(unittest.TestCase):
         self.engine.rag = Mock()
         self.engine.rag.retrieve.return_value = []
 
-    def test_primary_succeeds_when_context_is_unavailable(self):
+    def test_quiz_uses_local_context_without_retrieval(self):
         self.engine.rag.retrieve.side_effect = RuntimeError("context unavailable")
         self.engine._call_gemini = Mock(return_value=(json.dumps({"questions": [question()]}), None))
         result = self.engine.generate_quiz_with_meta(count=1)
         self.assertEqual(result["provider"], "gemini")
         self.assertTrue(result["usage"]["estimated"])
         self.engine._call_gemini.assert_called_once()
+        self.engine.rag.retrieve.assert_not_called()
 
     @patch("app.ai_engine.GEMINI_LITE_MODEL", "lite")
     @patch("app.ai_engine.GEMINI_MODEL", "primary")
@@ -45,8 +46,9 @@ class QuizGenerationTests(unittest.TestCase):
         self.assertEqual(result["questions"][0]["id"], "ai-q1")
         self.assertEqual(result["usage"]["total_tokens"], 30)
         calls = self.engine._call_gemini.call_args_list
-        self.assertEqual([c.kwargs["model_name"] for c in calls], ["primary", "lite"])
+        self.assertEqual([c.kwargs["model_name"] for c in calls], ["lite", "primary"])
         self.assertTrue(all(c.kwargs["response_schema"] is GeneratedQuiz for c in calls))
+        self.assertTrue(all(0 < c.kwargs["timeout_ms"] <= 11000 for c in calls))
 
     @patch("app.ai_engine.GEMINI_LITE_MODEL", "lite")
     @patch("app.ai_engine.GEMINI_MODEL", "primary")
@@ -57,6 +59,15 @@ class QuizGenerationTests(unittest.TestCase):
         self.assertTrue(result["ai_unavailable"])
         self.assertEqual(len(result["questions"]), 3)
         self.assertEqual(self.engine._call_gemini.call_count, 2)
+
+    @patch("app.ai_engine.GEMINI_LITE_MODEL", "lite")
+    @patch("app.ai_engine.GEMINI_MODEL", "primary")
+    @patch("app.ai_engine.time.monotonic", side_effect=[0, 0, 0, 17, 17])
+    def test_skips_retry_after_budget_expires(self, _clock):
+        self.engine._call_gemini = Mock(return_value=(None, None))
+        result = self.engine.generate_quiz_with_meta(count=1)
+        self.assertTrue(result["ai_unavailable"])
+        self.engine._call_gemini.assert_called_once()
 
     def test_rejects_incomplete_or_invalid_batches(self):
         parse = self.engine._parse_generated_quiz
