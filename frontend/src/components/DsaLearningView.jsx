@@ -88,6 +88,7 @@ export default function DsaLearningView({ initialProblemId, initialTopic = 'All'
 
   const openProblem = useCallback(async (id) => {
     const reqId = ++detailReqRef.current
+    setDetail(null)
     setShowSolution(false)
     setRevealedHints(1)
     setDetailError('')

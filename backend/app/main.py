@@ -1239,7 +1239,8 @@ def get_problem(problem_id: str) -> Dict[str, Any]:
     if not prob:
         raise HTTPException(status_code=404, detail="Problem not found.")
     similar = recommender.find_similar(
-        f"{prob['title']} {prob['topic']} {prob['description']}", exclude_id=problem_id, top_k=3
+        f"{prob['title']} {prob['topic']} {prob['description']}",
+        exclude_id=problem_id, top_k=3, available_ids=db.list_problem_ids(),
     )
     rag_guides = rag.retrieve(f"{prob['topic']} {prob['title']} {' '.join(prob['tags'])}", top_k=2)
     return {"problem": prob, "similar_problems": similar, "rag_guides": rag_guides}
@@ -1250,7 +1251,7 @@ def semantic_search(
     q: str = Query(..., min_length=1, max_length=500),
     top_k: int = Query(4, ge=1, le=20),
 ) -> Dict[str, Any]:
-    return {"query": q, "results": recommender.find_similar(q, top_k=top_k)}
+    return {"query": q, "results": recommender.find_similar(q, top_k=top_k, available_ids=db.list_problem_ids())}
 
 
 # ── Code Playground (Isolated Sandbox Execution) ────────────────────────────

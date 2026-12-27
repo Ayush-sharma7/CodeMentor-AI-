@@ -665,6 +665,10 @@ class LocalDatabase:
                 status_map[pid] = "Passed" if st == "Passed" else "Attempted"
             return status_map
 
+    def list_problem_ids(self) -> set[str]:
+        with self._connect() as conn:
+            return {row["id"] for row in conn.execute("SELECT id FROM problems")}
+
     def list_problems(self, topic: str | None = None, difficulty: str | None = None) -> List[Dict[str, Any]]:
         query = "SELECT * FROM problems WHERE 1=1"
         params: List[Any] = []

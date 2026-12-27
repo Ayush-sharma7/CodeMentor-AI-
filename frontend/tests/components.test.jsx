@@ -642,6 +642,25 @@ describe('AssistantView (AI Workspace)', () => {
 })
 
 describe('DsaLearningView', () => {
+  it('clears the previous detail when a similar problem fails to load', async () => {
+    vi.spyOn(api, 'topics').mockResolvedValue({ topics: [] })
+    vi.spyOn(api, 'problems').mockResolvedValue({
+      problems: [{ id: 'two-sum', title: 'Two Sum', topic: 'Arrays', difficulty: 'Easy' }],
+    })
+    vi.spyOn(api, 'problem')
+      .mockResolvedValueOnce({
+        problem: { id: 'two-sum', title: 'Two Sum', topic: 'Arrays', difficulty: 'Easy' },
+        similar_problems: [{ id: 'missing', title: 'Missing Problem', topic: 'Arrays', similarity: 0.5 }],
+      })
+      .mockRejectedValueOnce(new Error('Problem not found.'))
+    render(<ToastProvider><DsaLearningView /></ToastProvider>)
+    fireEvent.click(await screen.findByRole('button', { name: /Two Sum/ }))
+    expect(await screen.findByRole('heading', { name: 'Two Sum' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Missing Problem/ }))
+    expect((await screen.findAllByText('Problem not found.')).length).toBeGreaterThan(0)
+    expect(screen.queryByRole('heading', { name: 'Two Sum' })).not.toBeInTheDocument()
+  })
+
   it('renders topics and handles load cleanly', async () => {
     vi.spyOn(api, 'topics').mockResolvedValue({
       topics: [{ id: 'arrays', name: 'Arrays', mastery_score: 50, problems_solved: 1, problem_count: 2 }],

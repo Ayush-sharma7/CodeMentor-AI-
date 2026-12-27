@@ -93,12 +93,15 @@ class SupabaseDatabase:
 
     def _check_seed_state(self) -> None:
         try:
-            rows = self._req("GET", "problems", params={"select": "id", "limit": 1}) or []
-            ok = len(rows) > 0
+            expected = {p["id"] for p in DSA_PROBLEMS}
+            present = self.list_problem_ids()
+            missing = sorted(expected - present)
             self.seed_status = {
-                "ok": ok,
-                "count": len(rows),
-                "error": None if ok else "problems table is empty; run python -m scripts.seed_supabase",
+                "ok": not missing,
+                "count": len(expected & present),
+                "expected": len(expected),
+                "missing_ids": missing,
+                "error": None if not missing else "DSA catalog incomplete; run python -m scripts.seed_supabase",
             }
         except Exception as exc:
             self.seed_status = {"ok": False, "count": 0, "error": str(exc)[:200]}
@@ -193,10 +196,13 @@ class SupabaseDatabase:
         return resp.json()
 
     def seed_problems(self) -> Dict[str, Any]:
-        """Idempotently upsert curated DSA problems (prefer running via scripts/seed_supabase.py)."""
+        """Insert missing curated problems without replacing existing rows, then verify."""
         try:
-            self._req("POST", "problems", json_body=DSA_PROBLEMS, prefer="resolution=merge-duplicates,return=minimal")
-            self.seed_status = {"ok": True, "count": len(DSA_PROBLEMS), "error": None}
+            self._req(
+                "POST", "problems", params={"on_conflict": "id"}, json_body=DSA_PROBLEMS,
+                prefer="resolution=ignore-duplicates,return=minimal",
+            )
+            self._check_seed_state()
         except Exception as exc:
             self.seed_status = {"ok": False, "count": 0, "error": str(exc)[:200]}
             logger.error("Problem seeding to Supabase FAILED: %s", exc)
@@ -364,6 +370,10 @@ class SupabaseDatabase:
         now = int(datetime.now(timezone.utc).timestamp())
         self.set_user_invalid_before(uid, now)
         self._req("DELETE", "users", params={"id": f"eq.{uid}"}, prefer="return=minimal")
+
+    def list_problem_ids(self) -> set[str]:
+        rows = self._req("GET", "problems", params={"select": "id"}) or []
+        return {row["id"] for row in rows}
 
     def list_problems(self, topic: str | None = None, difficulty: str | None = None) -> List[Dict[str, Any]]:
         params: Dict[str, Any] = {"order": "title.asc"}

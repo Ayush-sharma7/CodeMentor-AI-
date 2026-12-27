@@ -124,6 +124,27 @@ python backend/evals/run_eval.py
 ---
 
 ## Deployment Notes
+
+### DSA catalog migration
+
+The curated catalog contains 55 problems across 11 topics. After deploying a
+catalog change, run the following from a trusted backend environment configured
+for the intended Supabase project.
+
+```powershell
+cd backend
+python -m scripts.seed_supabase --check
+python -m scripts.seed_supabase
+python -m scripts.seed_supabase --check
+```
+
+The seed command inserts missing IDs and leaves existing problem rows and
+learner progress intact. It verifies the expected IDs after writing and exits
+nonzero if any are missing. The check command performs no writes. Changes to
+existing problem content require a separate, reviewed migration. Keep
+`SEED_PROBLEMS_ON_STARTUP=false` in production and run this migration once
+per catalog release.
+
 - **Vercel (`vercel.json` / `frontend/vercel.json`)**: Routes `/api/(.*)` to the FastAPI backend service and `/(.*)` to the SPA `index.html` so direct route refreshes (`/assistant`, `/playground?problem=two-sum`, etc.) work cleanly.
 - **Render (`render.yaml`)**: Runs FastAPI with `ENV=production`, `REQUIRE_PERSISTENT_DB=true`, `REQUIRE_ISOLATED_SANDBOX=true`, `SANDBOX_MODE=remote`, and `ALLOW_DEMO_LOGIN=false`.
 - **Docker sandbox (`docker/sandbox.Dockerfile`)**: Pinned to `python:3.12.7-slim` running as non-root `10001:10001` with `--network none`, `--ipc=none`, `--read-only`, `--cap-drop=ALL`, `no-new-privileges`, memory/CPU/PID limits, and output caps.

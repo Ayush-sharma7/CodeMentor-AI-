@@ -24,7 +24,10 @@ class ProblemRecommender:
         self.vectorizer = TfidfVectorizer(stop_words="english", ngram_range=(1, 2))
         self.matrix = self.vectorizer.fit_transform(corpus)
 
-    def find_similar(self, query: str, exclude_id: str | None = None, top_k: int = 3) -> List[Dict[str, Any]]:
+    def find_similar(
+        self, query: str, exclude_id: str | None = None, top_k: int = 3,
+        available_ids: set[str] | None = None,
+    ) -> List[Dict[str, Any]]:
         if not query.strip():
             return []
         q_vec = self.vectorizer.transform([query])
@@ -34,6 +37,8 @@ class ProblemRecommender:
         for idx in order:
             prob = self.problems[idx]
             if exclude_id and prob["id"] == exclude_id:
+                continue
+            if available_ids is not None and prob["id"] not in available_ids:
                 continue
             score = float(scores[idx])
             if score <= 0.01:

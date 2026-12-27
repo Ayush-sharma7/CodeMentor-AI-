@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -28,6 +29,29 @@ class CodeMentorAPITest(unittest.TestCase):
 
     def setUp(self) -> None:
         reset_rate_limits()
+
+    def test_similar_and_search_results_only_include_available_problems(self) -> None:
+        by_title = {p["title"]: p["id"] for p in DSA_PROBLEMS}
+        source_id = by_title["Two Sum"]
+        available = {source_id, by_title["Binary Search"], by_title["Valid Anagram"]}
+        with patch("app.main.db.list_problem_ids", return_value=available):
+            response = self.client.get(f"/api/dsa/problems/{source_id}")
+            self.assertEqual(response.status_code, 200)
+            similar = response.json()["similar_problems"]
+            self.assertTrue(similar)
+            for problem in similar:
+                self.assertIn(problem["id"], available)
+                self.assertNotEqual(problem["id"], source_id)
+                self.assertEqual(self.client.get(f"/api/dsa/problems/{problem['id']}").status_code, 200)
+
+            search = self.client.get("/api/dsa/search", params={"q": "Two Sum", "top_k": 20})
+            self.assertEqual(search.status_code, 200)
+            self.assertTrue(search.json()["results"])
+            self.assertTrue(all(p["id"] in available for p in search.json()["results"]))
+
+        with patch("app.main.db.list_problem_ids", return_value=set()):
+            response = self.client.get(f"/api/dsa/problems/{source_id}")
+            self.assertEqual(response.json()["similar_problems"], [])
 
     def test_health_and_security_headers(self) -> None:
         r = self.client.get("/api/health")
