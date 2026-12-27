@@ -1,0 +1,10 @@
+{
+  "name": "codementor-e2e",
+  "private": true,
+  "devDependencies": {
+    "@playwright/test": "^1.66.1"
+  },
+  "scripts": {
+    "test": "playwright test --config playwright.config.mjs"
+  }
+}

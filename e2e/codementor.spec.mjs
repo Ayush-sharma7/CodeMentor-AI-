@@ -10,7 +10,8 @@ test.describe('CodeMentor AI core flows', () => {
 
   test('navigation across AI Workspace, DSA Learning, Playground, and Quiz works', async ({ page }) => {
     await page.goto('/')
-    await page.getByRole('button', { name: 'AI Workspace' }).click()
+    const navigation = page.getByRole('navigation', { name: 'Main modules' })
+    await navigation.getByRole('button', { name: 'AI Workspace', exact: true }).click()
     await expect(page).toHaveURL(/\/assistant$/)
     await expect(page.getByText('Python Code Editor')).toBeVisible()
 
@@ -18,17 +19,17 @@ test.describe('CodeMentor AI core flows', () => {
     await page.getByRole('button', { name: /^Explain$/i }).click()
     await expect(page.getByRole('button', { name: /Run Mentor \(Explain\)/i })).toBeVisible()
 
-    await page.getByRole('button', { name: 'DSA Learning' }).click()
+    await navigation.getByRole('button', { name: 'DSA Learning', exact: true }).click()
     await expect(page).toHaveURL(/\/dsa$/)
     await expect(page.getByText(/DSA Learning Roadmap/i)).toBeVisible()
 
-    await page.getByRole('button', { name: 'Playground' }).click()
+    await navigation.getByRole('button', { name: 'Playground', exact: true }).click()
     await expect(page).toHaveURL(/\/playground$/)
     await expect(page.getByText('Execution Output')).toBeVisible()
 
-    await page.getByRole('button', { name: 'AI Quiz' }).click()
+    await navigation.getByRole('button', { name: 'AI Quiz', exact: true }).click()
     await expect(page).toHaveURL(/\/quiz$/)
-    await expect(page.getByRole('button', { name: /New Quiz/i })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Generate Quiz', exact: true }).first()).toBeVisible()
   })
 
   test('invalid route redirects safely to Dashboard', async ({ page }) => {

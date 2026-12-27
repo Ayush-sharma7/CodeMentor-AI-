@@ -66,7 +66,7 @@ jobs:
       - name: Install frontend deps
         run: cd frontend && npm ci
       - name: Install Playwright & Chromium
-        run: npm --prefix e2e install --no-save @playwright/test && npx --prefix e2e playwright install --with-deps chromium
+        run: npm --prefix e2e ci && npx --prefix e2e playwright install --with-deps chromium
       - name: Run Playwright E2E tests against local stack
         run: |
           (cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8000) &
