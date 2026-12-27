@@ -60,6 +60,25 @@ def reference_for(case):
 
 
 class ParaphraseContractTests(unittest.TestCase):
+    def test_grading_recovers_after_two_failed_attempts(self):
+        engine = AIMentorEngine.__new__(AIMentorEngine)
+        engine.use_gemini = True
+        case = CASES[0]
+        good = {
+            "criteria": [
+                {"index": i, "rating": 2, "evidence": e, "missing_elements": []}
+                for i, e in enumerate(case["evidence"][0])
+            ],
+            "strengths": [], "mistakes": [], "improvements": ["Check empty input."],
+        }
+        engine._call_gemini = Mock(side_effect=[(None, None), ("invalid JSON", None), (json.dumps(good), {})])
+        result = engine.evaluate_interview_answer(
+            case["topic"], "Beginner", case["question"], case["answers"][0], reference_for(case),
+        )
+        self.assertEqual(result["score"], 100)
+        self.assertEqual(engine._call_gemini.call_count, 3)
+        self.assertTrue(all(c.kwargs["timeout_ms"] <= 14000 for c in engine._call_gemini.call_args_list))
+
     def test_case_normalization_cannot_be_marked_missing_without_retry(self):
         engine = AIMentorEngine.__new__(AIMentorEngine)
         engine.use_gemini = True

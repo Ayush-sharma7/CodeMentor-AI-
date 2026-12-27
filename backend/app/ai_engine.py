@@ -1312,18 +1312,23 @@ class AIMentorEngine:
         self, prompt: str, schema: type[BaseModel], excluded: set[str] | None = None,
         validate: Callable[[BaseModel], bool] | None = None,
     ) -> tuple[BaseModel | None, Dict[str, Any]]:
-        """Try the fast model first within a shared interview generation budget."""
+        """Try the fast model first within a shared interview budget."""
         usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "estimated": False}
-        deadline = time.monotonic() + 16
-        for model_name in dict.fromkeys(m for m in (GEMINI_LITE_MODEL, GEMINI_MODEL) if m):
+        grading = schema is InterviewAssessmentOutput
+        deadline = time.monotonic() + (30 if grading else 16)
+        models = list(dict.fromkeys(m for m in (GEMINI_LITE_MODEL, GEMINI_MODEL) if m))
+        if grading and models:
+            models.append(models[-1])
+        for attempt, model_name in enumerate(models, 1):
             remaining_ms = int((deadline - time.monotonic()) * 1000)
-            if remaining_ms < 250:
+            if remaining_ms < (2000 if grading else 250):
                 break
             started = time.monotonic()
             raw, real_usage = self._call_gemini(
-                prompt, model_name=model_name, response_schema=schema, timeout_ms=min(11000, remaining_ms),
+                prompt, model_name=model_name, response_schema=schema,
+                timeout_ms=min(14000 if grading else 11000, remaining_ms),
             )
-            logger.info("Interview model=%s elapsed_ms=%d", model_name, (time.monotonic() - started) * 1000)
+            logger.info("Interview model=%s attempt=%d elapsed_ms=%d", model_name, attempt, (time.monotonic() - started) * 1000)
             if real_usage:
                 for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
                     usage[key] += int(real_usage.get(key) or 0)
@@ -1337,6 +1342,8 @@ class AIMentorEngine:
             try:
                 result = schema.model_validate(parsed)
             except (ValidationError, ValueError, TypeError):
+                logger.warning("Interview model=%s attempt=%d result=%s", model_name, attempt,
+                               "invalid_response" if raw else "no_response")
                 continue
             values = result.model_dump()
             if any(isinstance(v, str) and not v.strip() for v in values.values()):
@@ -1351,6 +1358,7 @@ class AIMentorEngine:
                 if excluded and result.question.strip().casefold() in excluded:
                     continue
             if validate and not validate(result):
+                logger.warning("Interview model=%s attempt=%d result=failed_validation", model_name, attempt)
                 continue
             return result, usage
         return None, usage
