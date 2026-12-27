@@ -322,6 +322,25 @@ def _generate_edge_test_cases(code: str, analysis: Dict[str, Any]) -> List[Dict[
     return cases
 
 
+def _assess_two_sum_explanation(answer: str, points: List[str]):
+    """Conservative offline checks for the curated Two Sum explanation only."""
+    if len(points) != 3 or re.search(r"\b(?:never|don't|doesn't|cannot|incorrect|instead of)\b", answer, re.I):
+        return None
+    text = " ".join(answer.casefold().split())
+    storage = re.search(r"\b(?:store|save|keep|record|track|map|add)\w*\b.{0,55}\b(?:seen|previous|values?|numbers?|indices|indexes)\b", text)
+    mapping = re.search(r"\b(?:dictionary|dict|hash\s*map|hash\s*table|map|set)\b", text)
+    lookup = re.search(r"\b(?:complement\s+(?:lookup|check)|(?:look\s*up|lookup|check|search|find)\b.{0,50}\bcomplement|target\s*-\s*\w+)\b", text)
+    pass_hint = re.search(r"\b(?:single pass|one pass|iterate once|loop once|one loop)\b", text)
+    costs = re.search(r"\bo\s*\(\s*n\s*\)", text)
+    evidence = [storage if mapping else None, lookup if storage and mapping else None, pass_hint if costs else None]
+    if not evidence[0] or not evidence[1]:
+        return None
+    criteria = [{"criterion": point, "rating": 2 if match else 0,
+                 "evidence": match.group(0) if match else ""}
+                for point, match in zip(points, evidence, strict=True)]
+    return round(100 * sum(c["rating"] for c in criteria) / (2 * len(criteria))), criteria
+
+
 class AIMentorEngine:
     def __init__(self, rag: LocalRAGEngine) -> None:
         self.rag = rag
@@ -1498,6 +1517,8 @@ class AIMentorEngine:
             reference = {**curated, "key_points": criteria, "full_credit_anchors": criteria}
         reference = reference or {}
         default_sample = reference.get("sample_solution", "")
+        if not default_sample and topic.casefold() == "hr / behavioral":
+            default_sample = "Use STAR: describe the Situation, your Task, the Actions you took, and the Result or lesson learned."
         if not ans_clean:
             return {
                 "score": 0,
@@ -1637,9 +1658,26 @@ class AIMentorEngine:
                          "missing_elements": c.missing_elements}
                         for c in assessments
                     ],
+                    "rubric": {"method": "ai_criteria", "criteria": [
+                        {"criterion": points[c.index], "rating": c.rating, "evidence": c.evidence,
+                         "missing_elements": c.missing_elements} for c in assessments
+                    ]},
                     "strengths": parsed.strengths, "mistakes": parsed.mistakes,
                     "improvements": parsed.improvements, "sample_solution": default_sample,
                     "scoring_method": "ai_criteria", "provider": "gemini",
+                    "ai_unavailable": False, "ai_error": None, "usage": usage,
+                }
+
+        if not self.use_gemini and curated and curated["question"] == INTERVIEW_BANK["Arrays"][0]["question"]:
+            offline = _assess_two_sum_explanation(ans_clean, points)
+            if offline:
+                score, criteria = offline
+                return {
+                    "score": score, "verdict": "Strong" if score >= 75 else "Good" if score >= 48 else "Needs Work",
+                    "criteria": criteria, "rubric": {"method": "offline_criteria", "criteria": criteria},
+                    "strengths": [c["criterion"] for c in criteria if c["rating"] == 2],
+                    "mistakes": [], "improvements": [c["criterion"] for c in criteria if c["rating"] < 2],
+                    "sample_solution": default_sample, "scoring_method": "offline_criteria", "provider": "demo",
                     "ai_unavailable": False, "ai_error": None, "usage": usage,
                 }
 
@@ -1652,6 +1690,7 @@ class AIMentorEngine:
             "mistakes": ["Correctness could not be assessed reliably offline."],
             "improvements": ["Address each expected concept and explain why your approach works."],
             "sample_solution": default_sample, "expected_criteria": points,
+            "rubric": {"method": "unassessed", "criteria": [{"criterion": p, "rating": None} for p in points]},
             "scoring_method": "unscored", "provider": "demo", "ai_unavailable": bool(self.use_gemini),
             "ai_error": "Live evaluation was unavailable or invalid. Retry for a numeric score." if self.use_gemini else None,
             "usage": usage,
